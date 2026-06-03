@@ -50,8 +50,8 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         orn_error_scale = [1, 1, 1]
 
     class init_state( LeggedRobotCfg.init_state ):
-        pos = [0.0, 0.0, 0.40]   # spawn height with ground clearance (go2)
-        default_joint_angles = {  # = target angles [rad] when action = 0.0 (UniLab keyframe)
+        pos = [0.0, 0.0, 0.42]   # spawn height (Isaac-Gym verified, go2 stands lower than b2)
+        default_joint_angles = {  # = target angles [rad] when action = 0.0
             'FL_hip_joint': 0.1,
             'FL_thigh_joint': 0.8,
             'FL_calf_joint': -1.5,
@@ -68,13 +68,15 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
             'RR_thigh_joint': 0.8,
             'RR_calf_joint': -1.5,
 
-            # AirBot Play 6-DOF arm -- UniLab go2_arm keyframe neutral pose.
-            'joint1': 0.0,
-            'joint2': 0.0,
-            'joint3': 0.0,
-            'joint4': 1.6,
-            'joint5': 0.0,
-            'joint6': -1.6,
+            # AirBot Play 6-DOF arm -- FOLDED neutral pose (Isaac-Gym verified).
+            # Keeps the arm CoM close to the trunk so the legs can hold it; an
+            # extended pose (all-zero) pushes CoM far out and the robot topples.
+            'joint1': 0.0,    # [-3.14, 2.09]
+            'joint2': -1.0,   # [-2.96, 0.17]
+            'joint3': 1.5,    # [-0.087, 3.14]
+            'joint4': 0.0,    # [-2.96, 2.96]
+            'joint5': 0.0,    # [-1.74, 1.74]
+            'joint6': 0.0,    # [-3.14, 3.14]
         }
         rand_yaw_range = np.pi/2
         origin_perturb_range = 0.5
@@ -232,13 +234,16 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
 
     class control( LeggedRobotCfg.control ):
         control_type = 'P'
-        # Substring-matched against dof names. Gains aligned to UniLab go2_arm:
-        # legs leg_kp=60/kd=2; arm per-joint arm_kp/arm_kd.
-        stiffness = {'hip': 60., 'thigh': 60., 'calf': 60.,
-                     'joint1': 95., 'joint2': 115., 'joint3': 100.,
-                     'joint4': 52., 'joint5': 54., 'joint6': 55.}  # [N*m/rad]
-        damping = {'hip': 2., 'thigh': 2., 'calf': 2.,
-                   'joint1': 3.5, 'joint2': 3.8, 'joint3': 2.5,
+        # Substring-matched against dof names. Gains are the ISAAC-GYM-verified
+        # values (NOT UniLab/MuJoCo numbers -- PD gains are NOT comparable across
+        # engines; UniLab's leg_kp=60 is a MuJoCo value and leaves the legs far
+        # too soft in PhysX, so the robot collapses under the arm). Legs reuse
+        # go2/b2 PhysX gains; arm uses the values that trained successfully.
+        stiffness = {'hip': 300., 'thigh': 300., 'calf': 500.,
+                     'joint1': 64., 'joint2': 128., 'joint3': 64.,
+                     'joint4': 64., 'joint5': 64., 'joint6': 64.}  # [N*m/rad]
+        damping = {'hip': 7.5, 'thigh': 7.5, 'calf': 12.5,
+                   'joint1': 1.5, 'joint2': 3.0, 'joint3': 1.5,
                    'joint4': 1.5, 'joint5': 1.5, 'joint6': 1.5}     # [N*m*s/rad]
         action_scale = 0.25
         decimation = 4
@@ -255,7 +260,13 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         gripper_name = "ee_gripper_link"
         penalize_contacts_on = ["thigh", "calf", "base_link"]
         terminate_after_contacts_on = []
-        self_collisions = 0  # 1 to disable, 0 to enable...bitwise filter
+        # 1 = DISABLE self-collisions. The UniLab MJCF uses <exclude> to skip
+        # self-collision between adjacent/overlapping arm+gripper bodies, but URDF
+        # has no exclude mechanism and our converted geometry has overlapping
+        # collision boxes (e.g. link6 box and g2_base_link box coincide via fixed
+        # joints). With self-collisions enabled (0) those overlaps generate huge
+        # contact forces at spawn and the robot is blown over. Disable them.
+        self_collisions = 1  # 1 to disable, 0 to enable...bitwise filter
         # Meshes are obj from MuJoCo (no SolidWorks flip needed).
         flip_visual_attachments = False
 
@@ -270,7 +281,7 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         soft_dof_pos_limit = 0.8
         soft_dof_vel_limit = 1.
         soft_torque_limit = 0.9
-        base_height_target = 0.30   # go2 standing trunk height
+        base_height_target = 0.40   # Isaac-Gym verified standing trunk height
         max_contact_force = 200.
 
         cycle_time = 0.64

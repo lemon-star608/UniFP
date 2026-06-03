@@ -228,12 +228,16 @@ def add_geom(link_el, m, gid, mesh_path_fn, want_collision):
 
 
 def make_link(robot_el, m, bid, mesh_path_fn, link_name=None,
-              include_visual=True, include_collision=True):
-    """Create a <link> for body bid with its inertial + geoms."""
+              include_visual=True, include_collision=True, exclude_geoms=()):
+    """Create a <link> for body bid with its inertial + geoms.
+    exclude_geoms: geom names to skip (e.g. a foot sphere that is promoted to
+    its own dont_collapse link, to avoid a duplicated overlapping collision)."""
     nm = link_name or body_name(m, bid)
     link = ET.SubElement(robot_el, "link", {"name": nm})
     add_inertial(link, m, bid)
     for gid in geoms_of_body(m, bid):
+        if geom_name(m, gid) in exclude_geoms:
+            continue
         if include_visual:
             add_geom(link, m, gid, mesh_path_fn, want_collision=False)
         if include_collision:

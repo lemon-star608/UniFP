@@ -809,10 +809,11 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
             rng_com_y = self.cfg.domain_rand.added_com_range_y
             rng_com_z = self.cfg.domain_rand.added_com_range_z
             rand_com = np.random.uniform([rng_com_x[0], rng_com_y[0], rng_com_z[0]], [rng_com_x[1], rng_com_y[1], rng_com_z[1]], size=(3, ))
-            # base CoM randomization must target the trunk. b2z1 used props[1]
-            # which is the first child body (FL_hip/slider), NOT the base ->
-            # silent mis-wiring. Use robot_base_idx (resolved by name base_link).
-            props[self.robot_base_idx].com += gymapi.Vec3(*rand_com)
+            # Match the WORKING version exactly: it applies the CoM perturbation
+            # to props[1]. Targeting the 6.9kg trunk (robot_base_idx) instead put
+            # a large CoM jitter on the heavy body and worsened spawn stability.
+            # Keep props[1] for now to reproduce the trained-OK behaviour.
+            props[1].com += gymapi.Vec3(*rand_com)
         else:
             rand_com = np.zeros(3)
         

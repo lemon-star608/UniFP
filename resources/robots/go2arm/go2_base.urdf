@@ -109,7 +109,7 @@
     <parent link="base_link" />
     <child link="FL_hip" />
     <axis xyz="1 0 0" />
-    <limit lower="-1.0472" upper="1.0472" effort="24" velocity="20" />
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="FL_thigh">
@@ -142,7 +142,7 @@
     <parent link="FL_hip" />
     <child link="FL_thigh" />
     <axis xyz="0 1 0" />
-    <limit lower="-1.5708" upper="3.4907" effort="24" velocity="20" />
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="FL_calf">
@@ -181,19 +181,13 @@
         <mesh filename="meshes/go2/foot.obj" />
       </geometry>
     </visual>
-    <collision>
-      <origin xyz="-0.002 0 -0.213" rpy="0 0 0" />
-      <geometry>
-        <sphere radius="0.022" />
-      </geometry>
-    </collision>
   </link>
   <joint name="FL_calf_joint" type="revolute">
     <origin xyz="0 0 -0.213" rpy="0 0 0" />
     <parent link="FL_thigh" />
     <child link="FL_calf" />
     <axis xyz="0 1 0" />
-    <limit lower="-2.7227" upper="-0.83776" effort="24" velocity="20" />
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="FR_hip">
@@ -226,7 +220,7 @@
     <parent link="base_link" />
     <child link="FR_hip" />
     <axis xyz="1 0 0" />
-    <limit lower="-1.0472" upper="1.0472" effort="24" velocity="20" />
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="FR_thigh">
@@ -259,7 +253,7 @@
     <parent link="FR_hip" />
     <child link="FR_thigh" />
     <axis xyz="0 1 0" />
-    <limit lower="-1.5708" upper="3.4907" effort="24" velocity="20" />
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="FR_calf">
@@ -298,19 +292,13 @@
         <mesh filename="meshes/go2/foot.obj" />
       </geometry>
     </visual>
-    <collision>
-      <origin xyz="-0.002 0 -0.213" rpy="0 0 0" />
-      <geometry>
-        <sphere radius="0.022" />
-      </geometry>
-    </collision>
   </link>
   <joint name="FR_calf_joint" type="revolute">
     <origin xyz="0 0 -0.213" rpy="0 0 0" />
     <parent link="FR_thigh" />
     <child link="FR_calf" />
     <axis xyz="0 1 0" />
-    <limit lower="-2.7227" upper="-0.83776" effort="24" velocity="20" />
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="RL_hip">
@@ -343,7 +331,7 @@
     <parent link="base_link" />
     <child link="RL_hip" />
     <axis xyz="1 0 0" />
-    <limit lower="-1.0472" upper="1.0472" effort="24" velocity="20" />
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="RL_thigh">
@@ -376,7 +364,7 @@
     <parent link="RL_hip" />
     <child link="RL_thigh" />
     <axis xyz="0 1 0" />
-    <limit lower="-1.5708" upper="3.4907" effort="24" velocity="20" />
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="RL_calf">
@@ -415,19 +403,13 @@
         <mesh filename="meshes/go2/foot.obj" />
       </geometry>
     </visual>
-    <collision>
-      <origin xyz="-0.002 0 -0.213" rpy="0 0 0" />
-      <geometry>
-        <sphere radius="0.022" />
-      </geometry>
-    </collision>
   </link>
   <joint name="RL_calf_joint" type="revolute">
     <origin xyz="0 0 -0.213" rpy="0 0 0" />
     <parent link="RL_thigh" />
     <child link="RL_calf" />
     <axis xyz="0 1 0" />
-    <limit lower="-2.7227" upper="-0.83776" effort="24" velocity="20" />
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="RR_hip">
@@ -460,7 +442,7 @@
     <parent link="base_link" />
     <child link="RR_hip" />
     <axis xyz="1 0 0" />
-    <limit lower="-1.0472" upper="1.0472" effort="24" velocity="20" />
+    <limit lower="-1.0472" upper="1.0472" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="RR_thigh">
@@ -493,7 +475,7 @@
     <parent link="RR_hip" />
     <child link="RR_thigh" />
     <axis xyz="0 1 0" />
-    <limit lower="-1.5708" upper="3.4907" effort="24" velocity="20" />
+    <limit lower="-1.5708" upper="3.4907" effort="23.7" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="RR_calf">
@@ -532,19 +514,13 @@
         <mesh filename="meshes/go2/foot.obj" />
       </geometry>
     </visual>
-    <collision>
-      <origin xyz="-0.002 0 -0.213" rpy="0 0 0" />
-      <geometry>
-        <sphere radius="0.022" />
-      </geometry>
-    </collision>
   </link>
   <joint name="RR_calf_joint" type="revolute">
     <origin xyz="0 0 -0.213" rpy="0 0 0" />
     <parent link="RR_thigh" />
     <child link="RR_calf" />
     <axis xyz="0 1 0" />
-    <limit lower="-2.7227" upper="-0.83776" effort="24" velocity="20" />
+    <limit lower="-2.7227" upper="-0.83776" effort="45.43" velocity="20" />
     <dynamics damping="0" friction="0" />
   </joint>
   <link name="FL_foot">

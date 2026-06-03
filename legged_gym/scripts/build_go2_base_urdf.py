@@ -42,12 +42,30 @@ def main():
     L.make_joint(robot, m, bid["slider_base_link"], "base_link", "slider_base_link")
 
     # --- 4 legs: hip/thigh/calf revolute --------------------------------- #
+    # go2 real motor torque limits. The UniLab MJCF clamps all leg actuators to
+    # forcerange=24, which loses the knee's true 45.4 N.m. The knee carries the
+    # robot's weight against gravity, so a 24 N.m clip makes the legs collapse
+    # at spawn (calf torque starved). Use the official go2 values instead.
+    LEG_EFFORT = {"hip": 23.7, "thigh": 23.7, "calf": 45.43}
     for nm in LEG_BODIES:
         b = bid[nm]
         parent = L.body_name(m, m.body_parentid[b])
         parent = "base_link" if parent == "base" else parent
-        L.make_link(robot, m, b, mesh_path)
-        L.make_joint(robot, m, b, parent, nm)
+        # On the calf, exclude the foot-sphere geom (named after the leg prefix,
+        # e.g. "FL"); it is promoted to its own {LEG}_foot dont_collapse link
+        # below. Leaving it on the calf AND on the foot link creates two
+        # overlapping foot collisions -> doubled contact stiffness that blows the
+        # robot over once force perturbations kick in.
+        excl = ()
+        if nm.endswith("_calf"):
+            excl = (nm.split("_")[0],)   # "FL_calf" -> exclude geom "FL"
+        L.make_link(robot, m, b, mesh_path, exclude_geoms=excl)
+        jname = L.make_joint(robot, m, b, parent, nm)
+        # override effort with the real go2 motor limit
+        seg = "calf" if "calf" in nm else ("thigh" if "thigh" in nm else "hip")
+        for j in robot.findall("joint"):
+            if j.get("name") == jname:
+                j.find("limit").set("effort", f"{LEG_EFFORT[seg]}")
 
     # --- foot links (the MJCF foot is a calf geom, not a body) ----------- #
     # Each foot: dont_collapse fixed link under {LEG}_calf. Collision sphere
