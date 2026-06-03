@@ -1,0 +1,310 @@
+<?xml version='1.0' encoding='utf-8'?>
+<robot name="airbot">
+  <link name="arm_base">
+    <inertial>
+      <origin xyz="-0.026291351 -0.015141473 0.026074155" rpy="0 0 0" />
+      <mass value="0.73552055" />
+      <inertia ixx="0.00079890722" ixy="0" ixz="0" iyy="0.00099560934" iyz="0" izz="0.0014837377" />
+    </inertial>
+    <collision>
+      <origin xyz="-0.015 0 0.045" rpy="0 0 0" />
+      <geometry>
+        <box size="0.14 0.1 0.08" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="1.5612511e-16 4.2500725e-17 -2.220446e-16" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/new_base_link.STL" />
+      </geometry>
+    </visual>
+  </link>
+  <link name="link1">
+    <inertial>
+      <origin xyz="7.9126e-05 -0.002527 -0.0041359" rpy="1.5989155 0.067289553 0.0012356003" />
+      <mass value="0.54639" />
+      <inertia ixx="0.000346294" ixy="0" ixz="0" iyy="0.000325437" iyz="0" izz="0.000286269" />
+    </inertial>
+    <visual>
+      <origin xyz="1.4823077e-20 6.0715322e-18 6.7654216e-17" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link1.obj" />
+      </geometry>
+    </visual>
+  </link>
+  <link name="link2">
+    <inertial>
+      <origin xyz="0.22493 0.0047721 0.008023" rpy="-1.4921996 -0.86652859 -1.7431132" />
+      <mass value="0.64621" />
+      <inertia ixx="0.00516535" ixy="0" ixz="0" iyy="0.00505042" iyz="0" izz="0.000418626" />
+    </inertial>
+    <collision>
+      <origin xyz="0.08 0.015 0" rpy="0 0 0.15" />
+      <geometry>
+        <box size="0.22 0.06 0.08" />
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0.235 0.015 0" rpy="0 0 -0.3" />
+      <geometry>
+        <box size="0.13 0.05 0.09" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="-7.2164497e-16 -7.2858386e-17 5.6378513e-18" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link2_0.obj" />
+      </geometry>
+    </visual>
+    <visual>
+      <origin xyz="-4.3021142e-16 -9.3675068e-17 3.0357661e-18" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link2_1.obj" />
+      </geometry>
+    </visual>
+  </link>
+  <link name="link3">
+    <inertial>
+      <origin xyz="0.16813 -5.5576e-05 0.0031184" rpy="1.5265117 0.001431019 1.5708717" />
+      <mass value="0.26829" />
+      <inertia ixx="0.0031527" ixy="0" ixz="0" iyy="0.0030951" iyz="0" izz="0.000239403" />
+    </inertial>
+    <collision>
+      <origin xyz="0.13 0 0" rpy="0 0 0" />
+      <geometry>
+        <box size="0.26 0.05 0.05" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="-7.4940054e-16 1.0842022e-18 1.0299921e-18" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link3_0.obj" />
+      </geometry>
+    </visual>
+    <visual>
+      <origin xyz="-3.1225023e-16 8.6194073e-18 7.8604658e-19" rpy="0 0 -1.110223e-16" />
+      <geometry>
+        <mesh filename="meshes/airbot/link3_1.obj" />
+      </geometry>
+    </visual>
+  </link>
+  <link name="link4">
+    <inertial>
+      <origin xyz="5.2436e-06 0.00040412 -0.03228" rpy="-0.00034845071 -0.015841004 -0.00013687317" />
+      <mass value="0.34876" />
+      <inertia ixx="0.000423574" ixy="0" ixz="0" iyy="0.000412" iyz="0" izz="0.000126826" />
+    </inertial>
+    <visual>
+      <origin xyz="5.4210109e-20 -4.3368087e-18 5.2041704e-17" rpy="0 3.469447e-18 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link4.obj" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0 0" rpy="1.5708 0 0" />
+      <geometry>
+        <cylinder radius="0.03" length="0.06" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link5">
+    <inertial>
+      <origin xyz="8.3328e-06 0.026148 0.002525" rpy="1.4401675 0 1.5707963" />
+      <mass value="0.36132" />
+      <inertia ixx="0.0004677" ixy="0" ixz="0" iyy="0.000432922" iyz="0" izz="0.000178178" />
+    </inertial>
+    <visual>
+      <origin xyz="8.1315163e-19 -9.3675068e-17 9.1072982e-18" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link5_0.obj" />
+      </geometry>
+    </visual>
+    <visual>
+      <origin xyz="1.4636729e-18 -4.98733e-18 -1.6306401e-16" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link5_1.obj" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0.06 0" rpy="1.5708 0 0" />
+      <geometry>
+        <cylinder radius="0.03" length="0.06" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="link6">
+    <inertial>
+      <origin xyz="-0.0047053 7.3857e-05 -0.12293" rpy="0 0 0" />
+      <mass value="0.53855" />
+      <inertia ixx="5e-05" ixy="0" ixz="0" iyy="5e-05" iyz="0" izz="3.85e-05" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 -0.07" rpy="0 0 0" />
+      <geometry>
+        <box size="0.05 0.16 0.03" />
+      </geometry>
+    </collision>
+    <visual>
+      <origin xyz="2.7105054e-20 6.7762636e-21 -2.7755576e-17" rpy="0 2.0328791e-20 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/link6.obj" />
+      </geometry>
+    </visual>
+  </link>
+  <link name="eef_connect_base_link">
+    <inertial>
+      <origin xyz="0 0 0.015" rpy="0 0 0" />
+      <mass value="0.0072382295" />
+      <inertia ixx="4.1692202e-07" ixy="0" ixz="0" iyy="4.1692202e-07" iyz="0" izz="4.1692202e-07" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 0.015" rpy="0 0 0" />
+      <geometry>
+        <sphere radius="0.012" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="g2_base_link">
+    <inertial>
+      <origin xyz="0 0 -0.07" rpy="0 0 0" />
+      <mass value="0.24" />
+      <inertia ixx="0.00053" ixy="0" ixz="0" iyy="6.8e-05" iyz="0" izz="0.000562" />
+    </inertial>
+    <collision>
+      <origin xyz="0 0 -0.07" rpy="0 0 0" />
+      <geometry>
+        <box size="0.05 0.16 0.03" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="g2_left_link">
+    <inertial>
+      <origin xyz="-0.048742 0.0096369 0.00044322" rpy="0.1039073 -0.0065188404 1.4194818" />
+      <mass value="0.0626" />
+      <inertia ixx="2.79281e-05" ixy="0" ixz="0" iyy="1.90181e-05" iyz="0" izz="1.21737e-05" />
+    </inertial>
+    <visual>
+      <origin xyz="-6.505213e-19 -2.7755576e-17 8.3266727e-17" rpy="0 -1.3877788e-17 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/right.obj" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 0.002 0.005" rpy="0 0 0" />
+      <geometry>
+        <box size="0.0105 0.004 0.04" />
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0 0.002 -0.035" rpy="0 0 0" />
+      <geometry>
+        <box size="0.03 0.004 0.036" />
+      </geometry>
+    </collision>
+  </link>
+  <link name="g2_right_link">
+    <inertial>
+      <origin xyz="-0.049039 -0.0096764 0.00038868" rpy="0.099130026 0.0068394121 1.7233538" />
+      <mass value="0.061803" />
+      <inertia ixx="2.74809e-05" ixy="0" ixz="0" iyy="1.88104e-05" iyz="0" izz="1.19127e-05" />
+    </inertial>
+    <visual>
+      <origin xyz="-1.1519648e-19 3.2959746e-17 1.0408341e-16" rpy="0 0 0" />
+      <geometry>
+        <mesh filename="meshes/airbot/left.obj" />
+      </geometry>
+    </visual>
+    <collision>
+      <origin xyz="0 -0.002 0.005" rpy="0 0 0" />
+      <geometry>
+        <box size="0.0105 0.004 0.04" />
+      </geometry>
+    </collision>
+    <collision>
+      <origin xyz="0 -0.002 -0.035" rpy="0 0 0" />
+      <geometry>
+        <box size="0.03 0.004 0.036" />
+      </geometry>
+    </collision>
+  </link>
+  <joint name="joint1" type="revolute">
+    <origin xyz="0 0 0.1172" rpy="0 0 0" />
+    <parent link="arm_base" />
+    <child link="link1" />
+    <axis xyz="0 0 1" />
+    <limit lower="-3.1416" upper="2.0944" effort="24" velocity="20" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="joint2" type="revolute">
+    <origin xyz="0 0 0" rpy="-1.5707936 -0.38669331 -3.1415917" />
+    <parent link="link1" />
+    <child link="link2" />
+    <axis xyz="0 0 1" />
+    <limit lower="-2.9671" upper="0.17453" effort="24" velocity="20" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="joint3" type="revolute">
+    <origin xyz="0.27009 0 0" rpy="0 0 -2.7549" />
+    <parent link="link2" />
+    <child link="link3" />
+    <axis xyz="0 0 1" />
+    <limit lower="-0.087266" upper="3.1416" effort="24" velocity="20" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="joint4" type="revolute">
+    <origin xyz="0.29015 0 0" rpy="7.0065353e-06 -1.5707921 -3.1415923" />
+    <parent link="link3" />
+    <child link="link4" />
+    <axis xyz="0 0 1" />
+    <limit lower="-3.0107" upper="3.0107" effort="8" velocity="20" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="joint5" type="revolute">
+    <origin xyz="0 0 0" rpy="1.5708006 0 0" />
+    <parent link="link4" />
+    <child link="link5" />
+    <axis xyz="0 0 1" />
+    <limit lower="-1.7628" upper="1.7628" effort="8" velocity="20" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="joint6" type="revolute">
+    <origin xyz="0 0.23645 0" rpy="1.5707943 1.5707923 -3.1415907" />
+    <parent link="link5" />
+    <child link="link6" />
+    <axis xyz="0 0 1" />
+    <limit lower="-3.0107" upper="3.0107" effort="8" velocity="20" />
+    <dynamics damping="0" friction="0" />
+  </joint>
+  <joint name="eef_connect_base_link_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="link6" />
+    <child link="eef_connect_base_link" />
+  </joint>
+  <joint name="g2_base_link_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="eef_connect_base_link" />
+    <child link="g2_base_link" />
+  </joint>
+  <joint name="g2_left_link_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="g2_base_link" />
+    <child link="g2_left_link" />
+  </joint>
+  <joint name="g2_right_link_fixed" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="g2_base_link" />
+    <child link="g2_right_link" />
+  </joint>
+  <link name="ee_gripper_link">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0" />
+      <mass value="0.001" />
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6" />
+    </inertial>
+  </link>
+  <joint name="ee_gripper_joint" type="fixed" dont_collapse="true">
+    <origin xyz="0 0 0.015" rpy="3.1415927 -1.5707927 3.1415927" />
+    <parent link="link6" />
+    <child link="ee_gripper_link" />
+  </joint>
+</robot>
