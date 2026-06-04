@@ -600,19 +600,39 @@ class LeggedRobot_b2z1_pos_force(BaseTask):
                                     r=gymapi.Quat(self.ee_goal_orn_quat[i, 0], self.ee_goal_orn_quat[i, 1], self.ee_goal_orn_quat[i, 2], self.ee_goal_orn_quat[i, 3]))
             gymutil.draw_lines(axes_geom, self.gym, self.viewer, self.envs[i], pose)
 
+    def _draw_force_arrow(self, env_id, start_pos, direction, length, color, head_geom):
+        """Draw a more visible force arrow using multiple offset debug lines."""
+        end_pos = start_pos + direction * length
+        offsets = np.array([
+            [0.0, 0.0, 0.0],
+            [0.025, 0.0, 0.0],
+            [-0.025, 0.0, 0.0],
+            [0.0, 0.025, 0.0],
+            [0.0, -0.025, 0.0],
+            [0.0, 0.0, 0.025],
+            [0.0, 0.0, -0.025],
+        ], dtype=np.float32)
+        for offset in offsets:
+            verts = [start_pos + offset, end_pos + offset]
+            colors = [color, color]
+            self.gym.add_lines(self.viewer, self.envs[env_id], len(verts), verts, colors)
+
+        head_pose = gymapi.Transform(gymapi.Vec3(end_pos[0], end_pos[1], end_pos[2]), r=None)
+        gymutil.draw_lines(head_geom, self.gym, self.viewer, self.envs[env_id], head_pose)
+
     def _draw_ee_force(self):
         """ Draws visualizations for dubugging (slows down simulation a lot).
             Default behaviour: draws height measurement points
         """
-        sphere_geom_arrow_1 = gymutil.WireframeSphereGeometry(0.02, 16, 16, None, color=(0, 0, 1))
+        sphere_geom_arrow_1 = gymutil.WireframeSphereGeometry(0.06, 16, 16, None, color=(0, 0, 1))
         arrow_color_1 = [0, 0, 1]
-        sphere_geom_arrow_2 = gymutil.WireframeSphereGeometry(0.02, 16, 16, None, color=(0, 1, 0))
+        sphere_geom_arrow_2 = gymutil.WireframeSphereGeometry(0.06, 16, 16, None, color=(0, 1, 0))
         arrow_color_2 = [0, 1, 0]
         ee_pose = self.rigid_state[:, self.gripper_idx, :3]
-        forces_global = self.forces[:, self.gripper_idx, 0:3] / 100
+        forces_global = self.forces[:, self.gripper_idx, 0:3] / 40
         forces_global_norm = torch.norm(forces_global, dim=-1, keepdim=True)
         target_forces_global = forces_global / (forces_global_norm + 1e-5)
-        forces_cmd = self.current_Fxyz_gripper_cmd / 100
+        forces_cmd = self.current_Fxyz_gripper_cmd / 40
         forces_cmd_global = quat_apply(self.base_yaw_quat, forces_cmd)
         forces_cmd_norm = torch.norm(forces_cmd_global, dim=-1, keepdim=True)
         target_forces_cmd = forces_cmd_global / (forces_cmd_norm + 1e-5)
@@ -621,38 +641,26 @@ class LeggedRobot_b2z1_pos_force(BaseTask):
             start_pos = ee_pose[i].cpu().numpy()
             arrow_direction = target_forces_global[i].cpu().numpy()
             arrow_length = forces_global_norm[i].item()
-            end_pos = start_pos + arrow_direction * arrow_length
-            verts = [start_pos, end_pos]
-            colors = [arrow_color_1, arrow_color_1]
-            self.gym.add_lines(self.viewer, self.envs[i], len(verts), verts, colors)
-            head_pos = end_pos
-            head_pose = gymapi.Transform(gymapi.Vec3(head_pos[0], head_pos[1], head_pos[2]), r=None)
-            gymutil.draw_lines(sphere_geom_arrow_1, self.gym, self.viewer, self.envs[i], head_pose)
+            self._draw_force_arrow(i, start_pos, arrow_direction, arrow_length, arrow_color_1, sphere_geom_arrow_1)
 
             start_pos = ee_pose[i].cpu().numpy()
             arrow_direction = target_forces_cmd[i].cpu().numpy()
             arrow_length = forces_cmd_norm[i].item()
-            end_pos = start_pos + arrow_direction * arrow_length
-            verts = [start_pos, end_pos]
-            colors = [arrow_color_2, arrow_color_2]
-            self.gym.add_lines(self.viewer, self.envs[i], len(verts), verts, colors)
-            head_pos = end_pos
-            head_pose = gymapi.Transform(gymapi.Vec3(head_pos[0], head_pos[1], head_pos[2]), r=None)
-            gymutil.draw_lines(sphere_geom_arrow_2, self.gym, self.viewer, self.envs[i], head_pose)
+            self._draw_force_arrow(i, start_pos, arrow_direction, arrow_length, arrow_color_2, sphere_geom_arrow_2)
     
     def _draw_base_force(self):
         """ Draws visualizations for dubugging (slows down simulation a lot).
             Default behaviour: draws height measurement points
         """
-        sphere_geom_arrow_1 = gymutil.WireframeSphereGeometry(0.02, 16, 16, None, color=(0, 0, 1))
+        sphere_geom_arrow_1 = gymutil.WireframeSphereGeometry(0.06, 16, 16, None, color=(0, 0, 1))
         arrow_color_1 = [0, 0, 1]
-        sphere_geom_arrow_2 = gymutil.WireframeSphereGeometry(0.02, 16, 16, None, color=(0, 1, 0))
+        sphere_geom_arrow_2 = gymutil.WireframeSphereGeometry(0.06, 16, 16, None, color=(0, 1, 0))
         arrow_color_2 = [0, 1, 0]
         base_pose = self.rigid_state[:, self.robot_base_idx, :3]
-        forces_global = self.forces[:, self.robot_base_idx, 0:3] / 100
+        forces_global = self.forces[:, self.robot_base_idx, 0:3] / 40
         forces_global_norm = torch.norm(forces_global, dim=-1, keepdim=True)
         target_forces_global = forces_global / (forces_global_norm + 1e-5)
-        forces_cmd = self.current_Fxyz_base_cmd / 100
+        forces_cmd = self.current_Fxyz_base_cmd / 40
         forces_cmd_global = quat_apply(self.base_yaw_quat, forces_cmd)
         forces_cmd_norm = torch.norm(forces_cmd_global, dim=-1, keepdim=True)
         target_forces_cmd = forces_cmd_global / (forces_cmd_norm + 1e-5)
@@ -661,24 +669,12 @@ class LeggedRobot_b2z1_pos_force(BaseTask):
             start_pos = base_pose[i].cpu().numpy() + [0, 0, 0.5]
             arrow_direction = target_forces_global[i].cpu().numpy()
             arrow_length = forces_global_norm[i].item()
-            end_pos = start_pos + arrow_direction * arrow_length
-            verts = [start_pos, end_pos]
-            colors = [arrow_color_1, arrow_color_1]
-            self.gym.add_lines(self.viewer, self.envs[i], len(verts), verts, colors)
-            head_pos = end_pos
-            head_pose = gymapi.Transform(gymapi.Vec3(head_pos[0], head_pos[1], head_pos[2]), r=None)
-            gymutil.draw_lines(sphere_geom_arrow_1, self.gym, self.viewer, self.envs[i], head_pose)
+            self._draw_force_arrow(i, start_pos, arrow_direction, arrow_length, arrow_color_1, sphere_geom_arrow_1)
 
             start_pos = base_pose[i].cpu().numpy() + [0, 0, 0.5]
             arrow_direction = target_forces_cmd[i].cpu().numpy()
             arrow_length = forces_cmd_norm[i].item()
-            end_pos = start_pos + arrow_direction * arrow_length
-            verts = [start_pos, end_pos]
-            colors = [arrow_color_2, arrow_color_2]
-            self.gym.add_lines(self.viewer, self.envs[i], len(verts), verts, colors)
-            head_pos = end_pos
-            head_pose = gymapi.Transform(gymapi.Vec3(head_pos[0], head_pos[1], head_pos[2]), r=None)
-            gymutil.draw_lines(sphere_geom_arrow_2, self.gym, self.viewer, self.envs[i], head_pose)
+            self._draw_force_arrow(i, start_pos, arrow_direction, arrow_length, arrow_color_2, sphere_geom_arrow_2)
             
     def _draw_ee_goal_traj(self):
         sphere_geom = gymutil.WireframeSphereGeometry(0.005, 8, 8, None, color=(1, 0, 0))
@@ -1612,6 +1608,11 @@ class LeggedRobot_b2z1_pos_force(BaseTask):
              3. Store indices of different bodies of the robot
         """
         asset_path = self.cfg.asset.file.format(LEGGED_GYM_ROOT_DIR=LEGGED_GYM_ROOT_DIR)
+        if not os.path.isabs(asset_path):
+            asset_path = os.path.join(LEGGED_GYM_ROOT_DIR, asset_path)
+        asset_path = os.path.normpath(asset_path)
+        if not os.path.exists(asset_path):
+            raise FileNotFoundError(f"Robot asset file does not exist: {asset_path}")
         asset_root = os.path.dirname(asset_path)
         asset_file = os.path.basename(asset_path)
 

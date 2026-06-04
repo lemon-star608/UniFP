@@ -30,6 +30,7 @@
 
 import time
 import os
+import re
 from collections import deque
 import statistics
 
@@ -154,11 +155,11 @@ class OnPolicyRunner:
             if self.log_dir is not None:
                 self.log(locals())
             if it % self.save_interval == 0:
-                self.save(os.path.join(self.log_dir, 'model_{}.pt'.format(it)))
+                self.save(os.path.join(self.log_dir, 'model_{}.pt'.format(it)), it=it)
             ep_infos.clear()
         
         self.current_learning_iteration += num_learning_iterations
-        self.save(os.path.join(self.log_dir, 'model_{}.pt'.format(self.current_learning_iteration)))
+        self.save(os.path.join(self.log_dir, 'model_{}.pt'.format(self.current_learning_iteration)), it=self.current_learning_iteration)
 
     def log(self, locs, width=80, pad=35):
         self.tot_timesteps += self.num_steps_per_env * self.env.num_envs
@@ -231,22 +232,39 @@ class OnPolicyRunner:
                        f"""{'ETA:':>{pad}} {self.tot_time / (locs['it'] + 1) * (
                                locs['num_learning_iterations'] - locs['it']):.1f}s\n""")
         print(log_string)
-        self.total_reward = statistics.mean(locs['rewbuffer'])
+        if len(locs['rewbuffer']) > 0:
+            self.total_reward = statistics.mean(locs['rewbuffer'])
 
-    def save(self, path, infos=None):
+    def save(self, path, infos=None, it=None):
+        checkpoint_iter = self.current_learning_iteration if it is None else it
         torch.save({
             'model_state_dict': self.alg.actor_critic.state_dict(),
             'optimizer_state_dict': self.alg.optimizer.state_dict(),
-            'iter': self.current_learning_iteration,
+            'iter': checkpoint_iter,
             'infos': infos,
             }, path)
 
     def load(self, path, load_optimizer=True):
-        loaded_dict = torch.load(path)
+        loaded_dict = torch.load(path, map_location=self.device)
         self.alg.actor_critic.load_state_dict(loaded_dict['model_state_dict'])
         if load_optimizer:
             self.alg.optimizer.load_state_dict(loaded_dict['optimizer_state_dict'])
-        self.current_learning_iteration = loaded_dict['iter']
+        checkpoint_iter = int(loaded_dict.get('iter', 0))
+        filename_match = re.search(r"model_(\d+)\.pt$", os.path.basename(path))
+        if filename_match is not None:
+            filename_iter = int(filename_match.group(1))
+            if checkpoint_iter <= 0 or checkpoint_iter != filename_iter:
+                checkpoint_iter = filename_iter
+        self.current_learning_iteration = checkpoint_iter
+        if hasattr(self.env, "global_steps"):
+            self.env.global_steps = checkpoint_iter * self.num_steps_per_env
+            force_start_step = getattr(getattr(self.env.cfg, "commands", None), "force_start_step", None)
+            if force_start_step is not None:
+                force_active = self.env.global_steps > force_start_step * self.num_steps_per_env
+                print(
+                    f"Restored env.global_steps={self.env.global_steps} "
+                    f"(iteration={checkpoint_iter}, force_active={force_active})"
+                )
         return loaded_dict['infos']
 
     def get_inference_policy(self, device=None):

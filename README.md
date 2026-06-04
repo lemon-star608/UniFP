@@ -93,7 +93,10 @@ python train_b2z1posforce.py --task=b2z1_pos_force --headless
 #### Run Trained Policies
 ```bash
 # B2Z1 position-force control testing
+export LD_LIBRARY_PATH=/root/gpufree-data/conda/envs/unifp/lib:$LD_LIBRARY_PATH
 python play_b2z1posforce.py --task=b2z1_pos_force --load_run=<run_name>
+aliengoarm_pos_force
+go2arm_pos_forc
 ```
 
 ### Parameter Configuration

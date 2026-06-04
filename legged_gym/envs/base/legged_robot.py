@@ -517,6 +517,11 @@ class LeggedRobot(BaseTask):
              3. Store indices of different bodies of the robot
         """
         asset_path = self.cfg.asset.file.format(LEGGED_GYM_ROOT_DIR=LEGGED_GYM_ROOT_DIR)
+        if not os.path.isabs(asset_path):
+            asset_path = os.path.join(LEGGED_GYM_ROOT_DIR, asset_path)
+        asset_path = os.path.normpath(asset_path)
+        if not os.path.exists(asset_path):
+            raise FileNotFoundError(f"Robot asset file does not exist: {asset_path}")
         asset_root = os.path.dirname(asset_path)
         asset_file = os.path.basename(asset_path)
 

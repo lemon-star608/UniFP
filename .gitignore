@@ -10,3 +10,5 @@ ckpt
 isaac-gym-preview-4
 isaacgym
 *.egg-info
+.cache/
+.config/

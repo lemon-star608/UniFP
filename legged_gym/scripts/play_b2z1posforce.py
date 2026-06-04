@@ -129,6 +129,10 @@ def play(args):
     
 
     env.play = True
+    if MOVE_CAMERA:
+        camera_offset = np.array(env_cfg.viewer.pos) - np.array(env_cfg.viewer.lookat)
+        camera_target_offset = np.array([0.0, 0.0, 0.5])
+
     policy_info = {}
     for i in range(100*int(env.max_episode_length)):
         actions = policy(obs, policy_info)
@@ -140,6 +144,11 @@ def play(args):
             env.commands[:, 3] = 0.
             # env.gait_indices[:] = 0.
         obs, rews, dones, infos = env.step(actions.detach())
+        if MOVE_CAMERA and env.viewer is not None:
+            base_pos = env.root_states[0, :3].detach().cpu().numpy()
+            camera_target = base_pos + camera_target_offset
+            camera_position = camera_target + camera_offset
+            env.set_camera(camera_position, camera_target)
         if VISUAL_PRED:
             ee_force_pred = policy_info["latents"][0, 6:9]
             vector1_ee_force = ee_force_pred
@@ -189,7 +198,7 @@ def play(args):
 if __name__ == '__main__':
     EXPORT_POLICY = True
     RECORD_FRAMES = False
-    MOVE_CAMERA = False
+    MOVE_CAMERA = True
     FIX_COMMAND = False
     VISUAL_PRED = True
     args = get_args()
