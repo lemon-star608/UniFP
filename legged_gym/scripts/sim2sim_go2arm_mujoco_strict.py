@@ -18,8 +18,10 @@ import importlib.util
 import io
 import re
 import sys
+import tempfile
 import time
 import types
+import xml.etree.ElementTree as ET
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,6 +80,8 @@ EE_SLEW_ANGLE = 0.8
 
 KEY_FORCE_DURATION = 1.0
 WARMUP_ZERO_STEPS = 1
+FLOOR_TEXTURE = "sim2sim_blue_white_checker_tex"
+FLOOR_MATERIAL = "sim2sim_blue_white_checker"
 
 
 @dataclass(frozen=True)
@@ -365,26 +369,80 @@ def print_keyboard_help(base_force: float, ee_force: float):
     print("  h: print this help")
 
 
-def worldbody_geom(spec, name: str):
-    geom = spec.worldbody.first_geom()
-    while geom is not None:
-        if geom.name == name:
-            return geom
-        geom = geom.next_geom()
-    return None
+def ensure_child(root: ET.Element, tag: str) -> ET.Element:
+    child = root.find(tag)
+    if child is None:
+        child = ET.SubElement(root, tag)
+    return child
 
 
-def add_floor(spec, cfg):
-    floor = worldbody_geom(spec, "floor")
-    if floor is None:
-        floor = spec.worldbody.add_geom()
-        floor.name = "floor"
-    floor.type = mujoco.mjtGeom.mjGEOM_PLANE
-    floor.size = [50.0, 50.0, 0.05]
-    floor.rgba = [0.35, 0.38, 0.42, 1.0]
-    floor.friction = [float(cfg.terrain.static_friction), 0.005, 0.0001]
-    floor.contype = 2
-    floor.conaffinity = 1
+def remove_named_children(parent: ET.Element, tag: str, names: set[str]):
+    for child in list(parent):
+        if child.tag == tag and child.attrib.get("name") in names:
+            parent.remove(child)
+
+
+def add_checker_floor_xml(model_path: Path, cfg, output_path: Path):
+    tree = ET.parse(model_path)
+    root = tree.getroot()
+    asset = ensure_child(root, "asset")
+    worldbody = ensure_child(root, "worldbody")
+    remove_named_children(asset, "texture", {FLOOR_TEXTURE})
+    remove_named_children(asset, "material", {FLOOR_MATERIAL})
+    remove_named_children(worldbody, "geom", {"floor", "floor_back"})
+
+    ET.SubElement(
+        asset,
+        "texture",
+        {
+            "name": FLOOR_TEXTURE,
+            "type": "2d",
+            "builtin": "checker",
+            "rgb1": "1 1 1",
+            "rgb2": "0.05 0.32 1",
+            "width": "512",
+            "height": "512",
+            "mark": "edge",
+            "markrgb": "0.85 0.92 1",
+        },
+    )
+    ET.SubElement(
+        asset,
+        "material",
+        {
+            "name": FLOOR_MATERIAL,
+            "texture": FLOOR_TEXTURE,
+            "texrepeat": "18 18",
+            "texuniform": "true",
+            "rgba": "1 1 1 1",
+            "specular": "0.15",
+            "shininess": "0.25",
+        },
+    )
+
+    floor_attrs = {
+        "name": "floor",
+        "type": "plane",
+        "size": "50 50 0.05",
+        "material": FLOOR_MATERIAL,
+        "friction": f"{float(cfg.terrain.static_friction)} 0.005 0.0001",
+        "contype": "2",
+        "conaffinity": "1",
+    }
+    floor_back_attrs = {
+        "name": "floor_back",
+        "type": "plane",
+        "pos": "0 0 -0.001",
+        "quat": "0 1 0 0",
+        "size": "50 50 0.05",
+        "material": FLOOR_MATERIAL,
+        "contype": "0",
+        "conaffinity": "0",
+        "group": "2",
+    }
+    ET.SubElement(worldbody, "geom", floor_attrs)
+    ET.SubElement(worldbody, "geom", floor_back_attrs)
+    tree.write(output_path, encoding="utf-8", xml_declaration=True)
 
 
 def apply_contact_params(model, cfg):
@@ -401,10 +459,10 @@ def build_model(model_path: Path, cfg) -> mujoco.MjModel:
     if model_path.suffix.lower() != ".xml":
         raise ValueError(f"Clean sim2sim expects an MJCF XML model, got {model_path}")
 
-    spec = mujoco.MjSpec()
-    spec.from_file(str(model_path))
-    add_floor(spec, cfg)
-    model = spec.compile()
+    with tempfile.TemporaryDirectory(prefix="go2arm_sim2sim_") as tmpdir:
+        patched_path = Path(tmpdir) / "go2arm_checker_floor.xml"
+        add_checker_floor_xml(model_path, cfg, patched_path)
+        model = mujoco.MjModel.from_xml_path(str(patched_path))
     model.opt.timestep = float(cfg.sim.dt * 0.5)
     model.opt.gravity[:] = np.asarray(cfg.sim.gravity, dtype=np.float64)
     model.opt.integrator = mujoco.mjtIntegrator.mjINT_EULER
