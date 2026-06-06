@@ -65,6 +65,10 @@ NUM_CONTROLLED = len(CONTROLLED_JOINTS)
 DEFAULT_MJCF_MODEL = ROOT / "resources/robots/go2arm/mujoco/go2_with_arm_unilab_base_quat_training.xml"
 DEFAULT_URDF_MODEL = ROOT / "resources/robots/go2arm/go2arm.urdf"
 LOG_ROOT = ROOT / "logs/go2arm_pos_force"
+GLFW_KEY_LEFT = 263
+GLFW_KEY_RIGHT = 262
+GLFW_KEY_DOWN = 264
+GLFW_KEY_UP = 265
 
 
 @dataclass(frozen=True)
@@ -209,6 +213,29 @@ def parse_args():
         type=float,
         default=0.0,
         help="Seconds used to ramp force commands in/out. 0 applies a step change.",
+    )
+    parser.add_argument(
+        "--force-command-keys",
+        action="store_true",
+        help="With --viewer, trigger fixed-duration force pulses from the keyboard.",
+    )
+    parser.add_argument(
+        "--key-base-force",
+        type=float,
+        default=abs(cfg.commands.max_push_force_xyz_base_cmd[1]),
+        help="Base force magnitude for keyboard force pulses.",
+    )
+    parser.add_argument(
+        "--key-ee-force",
+        type=float,
+        default=abs(cfg.commands.max_push_force_xyz_gripper_cmd[1]),
+        help="EE force magnitude for keyboard force pulses.",
+    )
+    parser.add_argument(
+        "--key-force-duration",
+        type=float,
+        default=1.0,
+        help="Duration in seconds for each keyboard force pulse.",
     )
 
     parser.add_argument("--base-height", type=float, default=cfg.init_state.pos[2])
@@ -497,6 +524,52 @@ def ee_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] | N
     return None
 
 
+def force_command_event_from_key(key: int, args) -> tuple[str, np.ndarray] | None:
+    magnitude_base = float(args.key_base_force)
+    magnitude_ee = float(args.key_ee_force)
+    force_map = {
+        GLFW_KEY_UP: ("base_x+", [0.0, 0.0, 0.0, magnitude_base, 0.0, 0.0]),
+        GLFW_KEY_DOWN: ("base_x-", [0.0, 0.0, 0.0, -magnitude_base, 0.0, 0.0]),
+        GLFW_KEY_LEFT: ("base_y+", [0.0, 0.0, 0.0, 0.0, magnitude_base, 0.0]),
+        GLFW_KEY_RIGHT: ("base_y-", [0.0, 0.0, 0.0, 0.0, -magnitude_base, 0.0]),
+        ord("f"): ("ee_x+", [magnitude_ee, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ord("F"): ("ee_x+", [magnitude_ee, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ord("v"): ("ee_z-", [0.0, 0.0, -magnitude_ee, 0.0, 0.0, 0.0]),
+        ord("V"): ("ee_z-", [0.0, 0.0, -magnitude_ee, 0.0, 0.0, 0.0]),
+    }
+    if key not in force_map:
+        return None
+    name, force = force_map[key]
+    return name, np.array(force, dtype=np.float32)
+
+
+class ForcePulseController:
+    def __init__(self, duration_s: float):
+        self.duration_s = max(0.0, float(duration_s))
+        self.ee_force = np.zeros(3, dtype=np.float32)
+        self.base_force = np.zeros(3, dtype=np.float32)
+        self.ee_end_s = 0.0
+        self.base_end_s = 0.0
+
+    def trigger(self, force: np.ndarray, elapsed_s: float):
+        force = force.astype(np.float32)
+        end_s = float(elapsed_s) + self.duration_s
+        if np.any(force[:3]):
+            self.ee_force[:] = force[:3]
+            self.ee_end_s = end_s
+        if np.any(force[3:]):
+            self.base_force[:] = force[3:]
+            self.base_end_s = end_s
+
+    def current(self, elapsed_s: float) -> np.ndarray:
+        force = np.zeros(6, dtype=np.float32)
+        if float(elapsed_s) < self.ee_end_s:
+            force[:3] = self.ee_force
+        if float(elapsed_s) < self.base_end_s:
+            force[3:] = self.base_force
+        return force
+
+
 def print_keyboard_help(args):
     if args.base_command_keys:
         print(
@@ -516,7 +589,16 @@ def print_keyboard_help(args):
             "M target CLI start, "
             f"slew radius={args.ee_command_slew_radius:.3f}/s angle={args.ee_command_slew_angle:.3f}/s"
         )
-    if args.base_command_keys or args.ee_command_keys:
+    if args.force_command_keys:
+        print(
+            "force_command_keys: "
+            f"ArrowUp/Down base Fx +=/-{args.key_base_force:.1f}N, "
+            f"ArrowLeft/Right base Fy +=/-{args.key_base_force:.1f}N, "
+            f"F EE Fx +{args.key_ee_force:.1f}N, "
+            f"V EE Fz -{args.key_ee_force:.1f}N, "
+            f"duration={args.key_force_duration:.2f}s"
+        )
+    if args.base_command_keys or args.ee_command_keys or args.force_command_keys:
         print("  h: print this help")
 
 
@@ -1114,7 +1196,7 @@ def print_startup(
         f"action_clip={args.action_clip}, kp_scale={args.kp_scale}, kd_scale={args.kd_scale}, "
         f"ee_command_keys={args.ee_command_keys}, hold_ee_start={args.hold_ee_start}, "
         f"initial_ee_traj={args.initial_ee_traj}, "
-        f"base_command_keys={args.base_command_keys}"
+        f"base_command_keys={args.base_command_keys}, force_command_keys={args.force_command_keys}"
     )
     print(
         f"force_commands_target: ee={force_command_target[:3].tolist()}, "
@@ -1138,6 +1220,8 @@ def run(args):
         raise ValueError("--hold-ee-start and --initial-ee-traj are mutually exclusive.")
     if args.ee_command_keys and not args.initial_ee_traj:
         args.hold_ee_start = True
+    if args.force_command_keys:
+        args.apply_command_forces = True
     if cfg.env.num_single_obs != 76 or cfg.env.num_actions != NUM_CONTROLLED:
         raise RuntimeError(
             f"Unexpected cfg dims: num_single_obs={cfg.env.num_single_obs}, num_actions={cfg.env.num_actions}"
@@ -1186,13 +1270,18 @@ def run(args):
     if commands.shape[0] != cfg.commands.num_commands or commands_scale.shape[0] != cfg.commands.num_commands:
         raise RuntimeError("Command vector shape mismatch.")
     force_command_target = commands[9:15].copy()
-    current_force_scale = {"value": force_schedule_scale(0.0, args)}
-    commands[9:15] = current_force_scale["value"] * force_command_target
+    force_pulse_controller = ForcePulseController(args.key_force_duration)
+    current_force_state = {
+        "schedule_scale": force_schedule_scale(0.0, args),
+        "keyboard": np.zeros(6, dtype=np.float32),
+    }
+    commands[9:15] = current_force_state["schedule_scale"] * force_command_target
     base_command_target = clamp_base_command(commands[:3].copy(), cfg)
     commands[:3] = base_command_target
     ee_command_target = clamp_ee_command(commands[3:6].copy(), cfg)
     pending_base_events = deque()
     pending_ee_events = deque()
+    pending_force_events = deque()
     ee_keyboard_takeover = {"value": False}
 
     device = torch.device(args.device)
@@ -1226,7 +1315,7 @@ def run(args):
         force_command_target,
     )
     print_keyboard_help(args)
-    if (args.ee_command_keys or args.base_command_keys) and not args.viewer:
+    if (args.ee_command_keys or args.base_command_keys or args.force_command_keys) and not args.viewer:
         print("WARNING: keyboard control flags need --viewer to receive keyboard input.")
 
     viewer_ctx = None
@@ -1234,6 +1323,11 @@ def run(args):
         mujoco_viewer = __import__("mujoco.viewer").viewer
 
         def key_callback(key: int):
+            if args.force_command_keys:
+                force_event = force_command_event_from_key(key, args)
+                if force_event is not None:
+                    pending_force_events.append(force_event)
+                    return
             if args.ee_command_keys:
                 ee_event = ee_command_event_from_key(key, args)
                 if ee_event is not None:
@@ -1250,7 +1344,17 @@ def run(args):
         viewer_ctx = mujoco_viewer.launch_passive(
             model,
             data,
-            key_callback=key_callback if (args.ee_command_keys or args.base_command_keys) else None,
+            key_callback=key_callback
+            if (args.ee_command_keys or args.base_command_keys or args.force_command_keys)
+            else None,
+        )
+
+    def update_force_commands(elapsed_s: float):
+        current_force_state["schedule_scale"] = force_schedule_scale(elapsed_s, args)
+        current_force_state["keyboard"] = force_pulse_controller.current(elapsed_s)
+        commands[9:15] = (
+            current_force_state["schedule_scale"] * force_command_target
+            + current_force_state["keyboard"]
         )
 
     def append_obs(step_idx: int):
@@ -1296,8 +1400,17 @@ def run(args):
                 commands[3:6] = slew_ee_command(commands[3:6], ee_command_target, args, control_dt)
         else:
             update_ee_command(commands, args, elapsed_s)
-        current_force_scale["value"] = force_schedule_scale(elapsed_s, args)
-        commands[9:15] = current_force_scale["value"] * force_command_target
+        while pending_force_events:
+            event_name, event_force = pending_force_events.popleft()
+            force_pulse_controller.trigger(event_force, elapsed_s)
+            print(
+                "force_pulse: "
+                f"{event_name} "
+                f"ee={np.round(event_force[:3], 3).tolist()} "
+                f"base={np.round(event_force[3:], 3).tolist()} "
+                f"duration={args.key_force_duration:.2f}s"
+            )
+        update_force_commands(elapsed_s)
         obs = build_single_obs(
             model,
             data,
@@ -1412,10 +1525,12 @@ def run(args):
                     f"w=({base_ang_vel[0]:+.3f},{base_ang_vel[1]:+.3f},{base_ang_vel[2]:+.3f}) "
                     f"action_max={np.max(np.abs(last_actions)):.3f} torque_max={np.max(np.abs(torques)):.2f}"
                 )
-                if np.any(force_command_target):
+                if np.any(force_command_target) or args.force_command_keys or np.any(commands[9:15]):
                     print(
                         "  force "
-                        f"scale={current_force_scale['value']:.3f} "
+                        f"scale={current_force_state['schedule_scale']:.3f} "
+                        f"key_ee={np.round(current_force_state['keyboard'][:3], 3).tolist()} "
+                        f"key_base={np.round(current_force_state['keyboard'][3:], 3).tolist()} "
                         f"ee={np.round(commands[9:12], 3).tolist()} "
                         f"base={np.round(commands[12:15], 3).tolist()} "
                         f"applied={args.apply_command_forces}"
