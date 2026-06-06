@@ -37,8 +37,8 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         class ranges:
             # Matches the arm home pose below.  Keeping start=end avoids an
             # automatic arm motion immediately after reset.
-            init_pos_start = [0.105, 0.35, 0]
-            init_pos_end = [0.105, 0.35, 0]
+            init_pos_start = [0.174, 0.66, 0]
+            init_pos_end = [0.174, 0.66, 0]
             # AirBot Play reach ~0.6 m (shorter than Z1). Keep a conservative
             # spherical workspace so EE goals stay reachable.
             pos_l = [0.10, 0.60]
@@ -73,19 +73,19 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
 
             # AirBot Play 6-DOF arm home pose.
             'joint1': 0.0,    # [-3.14, 2.09]
-            'joint2': 0.0,    # [-2.96, 0.17]
-            'joint3': 0.0,    # [-0.087, 3.14]
+            'joint2': -0.3,   # [-2.96, 0.17]
+            'joint3': 0.3,    # [-0.087, 3.14]
             'joint4': 1.6,    # [-2.96, 2.96]
             'joint5': 0.0,    # [-1.74, 1.74]
             'joint6': -1.6,   # [-3.14, 3.14]
         }
         arm_reset_dof_delta_ranges = {
-            'joint1': [-0.10, 0.10],
-            'joint2': [-0.10, 0.05],
-            'joint3': [0.00, 0.15],
-            'joint4': [-0.10, 0.10],
-            'joint5': [-0.10, 0.10],
-            'joint6': [-0.10, 0.10],
+            'joint1': [-0.15, 0.15],
+            'joint2': [-0.15, 0.15],
+            'joint3': [-0.15, 0.15],
+            'joint4': [-0.15, 0.15],
+            'joint5': [-0.15, 0.15],
+            'joint6': [-0.15, 0.15],
         }
         rand_yaw_range = np.pi/2
         origin_perturb_range = 0.5
