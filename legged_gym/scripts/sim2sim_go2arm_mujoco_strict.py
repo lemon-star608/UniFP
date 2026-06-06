@@ -65,14 +65,6 @@ NUM_CONTROLLED = len(CONTROLLED_JOINTS)
 DEFAULT_MJCF_MODEL = ROOT / "resources/robots/go2arm/mujoco/go2_with_arm_unilab_base_quat_training.xml"
 DEFAULT_URDF_MODEL = ROOT / "resources/robots/go2arm/go2arm.urdf"
 LOG_ROOT = ROOT / "logs/go2arm_pos_force"
-EE_PRESETS = [
-    ("start_high", np.array([0.50, np.pi / 4.0, 0.00], dtype=np.float32)),
-    ("forward", np.array([0.50, 0.00, 0.00], dtype=np.float32)),
-    ("forward_low", np.array([0.45, -0.45, 0.00], dtype=np.float32)),
-    ("left", np.array([0.45, 0.20, 0.60], dtype=np.float32)),
-    ("right", np.array([0.45, 0.20, -0.60], dtype=np.float32)),
-    ("close", np.array([0.32, 0.30, 0.00], dtype=np.float32)),
-]
 
 
 @dataclass(frozen=True)
@@ -184,7 +176,7 @@ def parse_args():
     parser.add_argument(
         "--initial-ee-traj",
         action="store_true",
-        help="With --ee-preset-keys, keep the old startup EE start->target trajectory instead of holding start.",
+        help="Run the startup EE start->target trajectory instead of holding the initial EE command.",
     )
     parser.add_argument("--ee-roll-cmd", type=float, default=0.0)
     parser.add_argument("--ee-pitch-cmd", type=float, default=0.0)
@@ -199,6 +191,24 @@ def parse_args():
         "--apply-command-forces",
         action="store_true",
         help="Physically apply commands[9:15] as external MuJoCo forces. Off by default.",
+    )
+    parser.add_argument(
+        "--force-start-time",
+        type=float,
+        default=0.0,
+        help="Seconds before commands[9:15] become active. Applies to both policy obs and physical force application.",
+    )
+    parser.add_argument(
+        "--force-duration",
+        type=float,
+        default=-1.0,
+        help="Seconds to keep commands[9:15] active after --force-start-time. <0 keeps them active forever.",
+    )
+    parser.add_argument(
+        "--force-ramp-time",
+        type=float,
+        default=0.0,
+        help="Seconds used to ramp force commands in/out. 0 applies a step change.",
     )
 
     parser.add_argument("--base-height", type=float, default=cfg.init_state.pos[2])
@@ -267,9 +277,23 @@ def parse_args():
     parser.add_argument("--debug-contacts", action="store_true")
     parser.add_argument("--verbose-policy", action="store_true")
     parser.add_argument(
-        "--ee-preset-keys",
+        "--ee-command-keys",
         action="store_true",
-        help="With --viewer, use number keys 1-6 to switch between predefined EE spherical targets.",
+        help="With --viewer, use I/K radius, U/O pitch, J/L yaw to increment the EE spherical target.",
+    )
+    parser.add_argument("--key-ee-radius", type=float, default=0.02, help="EE radius increment per key press.")
+    parser.add_argument("--key-ee-angle", type=float, default=0.05, help="EE pitch/yaw increment per key press.")
+    parser.add_argument(
+        "--ee-command-slew-radius",
+        type=float,
+        default=0.25,
+        help="Max EE radius command change per second. <=0 disables slew limiting.",
+    )
+    parser.add_argument(
+        "--ee-command-slew-angle",
+        type=float,
+        default=0.8,
+        help="Max EE pitch/yaw command change per second. <=0 disables slew limiting.",
     )
     parser.add_argument(
         "--allow-joint-order-mismatch",
@@ -385,6 +409,36 @@ def slew_base_command(current: np.ndarray, target: np.ndarray, args, control_dt:
     return current.astype(np.float32) + delta
 
 
+def clamp_ee_command(command: np.ndarray, cfg) -> np.ndarray:
+    lower = np.array(
+        [
+            cfg.goal_ee.ranges.pos_l[0],
+            cfg.goal_ee.ranges.pos_p[0],
+            cfg.goal_ee.ranges.pos_y[0],
+        ],
+        dtype=np.float32,
+    )
+    upper = np.array(
+        [
+            cfg.goal_ee.ranges.pos_l[1],
+            cfg.goal_ee.ranges.pos_p[1],
+            cfg.goal_ee.ranges.pos_y[1],
+        ],
+        dtype=np.float32,
+    )
+    return np.clip(command.astype(np.float32), lower, upper)
+
+
+def slew_ee_command(current: np.ndarray, target: np.ndarray, args, control_dt: float) -> np.ndarray:
+    rates = np.array(
+        [args.ee_command_slew_radius, args.ee_command_slew_angle, args.ee_command_slew_angle],
+        dtype=np.float32,
+    )
+    max_delta = np.where(rates > 0.0, rates * float(control_dt), np.inf).astype(np.float32)
+    delta = np.clip(target.astype(np.float32) - current.astype(np.float32), -max_delta, max_delta)
+    return current.astype(np.float32) + delta
+
+
 def base_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] | None:
     delta_map = {
         ord("w"): ("vx+", [args.key_lin_vel, 0.0, 0.0]),
@@ -415,6 +469,34 @@ def base_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] |
     return None
 
 
+def ee_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] | None:
+    delta_map = {
+        ord("i"): ("radius+", [args.key_ee_radius, 0.0, 0.0]),
+        ord("I"): ("radius+", [args.key_ee_radius, 0.0, 0.0]),
+        ord("k"): ("radius-", [-args.key_ee_radius, 0.0, 0.0]),
+        ord("K"): ("radius-", [-args.key_ee_radius, 0.0, 0.0]),
+        ord("u"): ("pitch+", [0.0, args.key_ee_angle, 0.0]),
+        ord("U"): ("pitch+", [0.0, args.key_ee_angle, 0.0]),
+        ord("o"): ("pitch-", [0.0, -args.key_ee_angle, 0.0]),
+        ord("O"): ("pitch-", [0.0, -args.key_ee_angle, 0.0]),
+        ord("j"): ("yaw+", [0.0, 0.0, args.key_ee_angle]),
+        ord("J"): ("yaw+", [0.0, 0.0, args.key_ee_angle]),
+        ord("l"): ("yaw-", [0.0, 0.0, -args.key_ee_angle]),
+        ord("L"): ("yaw-", [0.0, 0.0, -args.key_ee_angle]),
+    }
+    set_map = {
+        ord("m"): ("cli_start", [args.ee_radius, args.ee_pitch, args.ee_yaw]),
+        ord("M"): ("cli_start", [args.ee_radius, args.ee_pitch, args.ee_yaw]),
+    }
+    if key in delta_map:
+        name, command = delta_map[key]
+        return name, "delta", np.array(command, dtype=np.float32)
+    if key in set_map:
+        name, command = set_map[key]
+        return name, "set", np.array(command, dtype=np.float32)
+    return None
+
+
 def print_keyboard_help(args):
     if args.base_command_keys:
         print(
@@ -425,53 +507,20 @@ def print_keyboard_help(args):
             f"X target zero, C target CLI default, "
             f"slew lin={args.base_command_slew_lin:.3f}/s yaw={args.base_command_slew_yaw:.3f}/s"
         )
-    if args.ee_preset_keys:
-        print("ee_preset_keys:")
-        for preset_idx, (preset_name, preset_target) in enumerate(EE_PRESETS, start=1):
-            print(
-                f"  {preset_idx}: {preset_name} "
-                f"(r={preset_target[0]:.3f}, p={preset_target[1]:+.3f}, y={preset_target[2]:+.3f})"
-            )
-    if args.base_command_keys or args.ee_preset_keys:
+    if args.ee_command_keys:
+        print(
+            "ee_command_keys: "
+            f"I/K radius +=/-={args.key_ee_radius:.3f}, "
+            f"U/O pitch +=/-={args.key_ee_angle:.3f}, "
+            f"J/L yaw +=/-={args.key_ee_angle:.3f}, "
+            "M target CLI start, "
+            f"slew radius={args.ee_command_slew_radius:.3f}/s angle={args.ee_command_slew_angle:.3f}/s"
+        )
+    if args.base_command_keys or args.ee_command_keys:
         print("  h: print this help")
 
 
-class EEPresetController:
-    def __init__(self, traj_time: float):
-        self.traj_time = float(traj_time)
-        self.active = False
-        self.start = np.zeros(3, dtype=np.float32)
-        self.target = np.zeros(3, dtype=np.float32)
-        self.start_time = 0.0
-        self.name = ""
-
-    def select(self, preset_idx: int, commands: np.ndarray, elapsed_s: float):
-        if preset_idx < 0 or preset_idx >= len(EE_PRESETS):
-            return
-        self.name, self.target = EE_PRESETS[preset_idx]
-        self.start = commands[3:6].astype(np.float32).copy()
-        self.start_time = float(elapsed_s)
-        self.active = True
-        print(
-            "ee_preset: "
-            f"{preset_idx + 1} {self.name} target="
-            f"(r={self.target[0]:.3f}, p={self.target[1]:+.3f}, y={self.target[2]:+.3f})"
-        )
-
-    def update(self, commands: np.ndarray, elapsed_s: float) -> bool:
-        if not self.active:
-            return False
-        if self.traj_time <= 0.0:
-            blend = 1.0
-        else:
-            blend = float(np.clip((float(elapsed_s) - self.start_time) / self.traj_time, 0.0, 1.0))
-        commands[3:6] = (1.0 - blend) * self.start + blend * self.target
-        return True
-
-
-def update_ee_command(commands: np.ndarray, args, elapsed_s: float, ee_preset_controller: EEPresetController | None = None):
-    if ee_preset_controller is not None and ee_preset_controller.update(commands, elapsed_s):
-        return
+def update_ee_command(commands: np.ndarray, args, elapsed_s: float):
     start = np.array([args.ee_radius, args.ee_pitch, args.ee_yaw], dtype=np.float32)
     if args.hold_ee_start:
         commands[3:6] = start
@@ -482,6 +531,23 @@ def update_ee_command(commands: np.ndarray, args, elapsed_s: float, ee_preset_co
     else:
         blend = float(np.clip(elapsed_s / args.ee_traj_time, 0.0, 1.0))
         commands[3:6] = (1.0 - blend) * start + blend * target
+
+
+def force_schedule_scale(elapsed_s: float, args) -> float:
+    start_time = max(0.0, float(args.force_start_time))
+    ramp_time = max(0.0, float(args.force_ramp_time))
+    duration = float(args.force_duration)
+    if elapsed_s < start_time:
+        return 0.0
+    if duration >= 0.0 and elapsed_s > start_time + duration:
+        return 0.0
+
+    scale = 1.0
+    if ramp_time > 0.0:
+        scale = min(scale, (elapsed_s - start_time) / ramp_time)
+        if duration >= 0.0:
+            scale = min(scale, (start_time + duration - elapsed_s) / ramp_time)
+    return float(np.clip(scale, 0.0, 1.0))
 
 
 def model_is_urdf(path: Path) -> bool:
@@ -1010,7 +1076,19 @@ def make_policy(cfg, train_cfg, checkpoint: Path, device: torch.device, verbose:
     return actor_critic
 
 
-def print_startup(args, cfg, checkpoint: Path, model, patched_links, joint_names, torque_limits, reset_info, base_name: str, ee_target_name: str):
+def print_startup(
+    args,
+    cfg,
+    checkpoint: Path,
+    model,
+    patched_links,
+    joint_names,
+    torque_limits,
+    reset_info,
+    base_name: str,
+    ee_target_name: str,
+    force_command_target: np.ndarray,
+):
     control_dt = cfg.sim.dt * cfg.control.decimation
     print(f"script: strict go2arm MuJoCo sim2sim")
     print(f"checkpoint: {checkpoint}")
@@ -1034,10 +1112,16 @@ def print_startup(args, cfg, checkpoint: Path, model, patched_links, joint_names
     print(
         f"policy_options: zero_actions={args.zero_actions}, action_filter={args.action_filter}, "
         f"action_clip={args.action_clip}, kp_scale={args.kp_scale}, kd_scale={args.kd_scale}, "
-        f"ee_preset_keys={args.ee_preset_keys}, hold_ee_start={args.hold_ee_start}, "
+        f"ee_command_keys={args.ee_command_keys}, hold_ee_start={args.hold_ee_start}, "
+        f"initial_ee_traj={args.initial_ee_traj}, "
         f"base_command_keys={args.base_command_keys}"
     )
-    print(f"apply_command_forces: {args.apply_command_forces}")
+    print(
+        f"force_commands_target: ee={force_command_target[:3].tolist()}, "
+        f"base={force_command_target[3:].tolist()}, "
+        f"apply={args.apply_command_forces}, start={args.force_start_time:.3f}s, "
+        f"duration={args.force_duration:.3f}s, ramp={args.force_ramp_time:.3f}s"
+    )
     print(
         "reset: "
         f"base_z={reset_info['base_z']:.4f}, "
@@ -1052,7 +1136,7 @@ def run(args):
     train_cfg = Go2ArmPosForceRoughCfgPPO()
     if args.hold_ee_start and args.initial_ee_traj:
         raise ValueError("--hold-ee-start and --initial-ee-traj are mutually exclusive.")
-    if args.ee_preset_keys and not args.initial_ee_traj:
+    if args.ee_command_keys and not args.initial_ee_traj:
         args.hold_ee_start = True
     if cfg.env.num_single_obs != 76 or cfg.env.num_actions != NUM_CONTROLLED:
         raise RuntimeError(
@@ -1101,11 +1185,15 @@ def run(args):
     commands_scale = command_scale(cfg)
     if commands.shape[0] != cfg.commands.num_commands or commands_scale.shape[0] != cfg.commands.num_commands:
         raise RuntimeError("Command vector shape mismatch.")
+    force_command_target = commands[9:15].copy()
+    current_force_scale = {"value": force_schedule_scale(0.0, args)}
+    commands[9:15] = current_force_scale["value"] * force_command_target
     base_command_target = clamp_base_command(commands[:3].copy(), cfg)
     commands[:3] = base_command_target
-    ee_preset_controller = EEPresetController(args.ee_traj_time) if args.ee_preset_keys else None
-    pending_ee_preset = {"idx": None}
+    ee_command_target = clamp_ee_command(commands[3:6].copy(), cfg)
     pending_base_events = deque()
+    pending_ee_events = deque()
+    ee_keyboard_takeover = {"value": False}
 
     device = torch.device(args.device)
     policy = None if args.zero_actions else make_policy(cfg, train_cfg, checkpoint, device, args.verbose_policy)
@@ -1124,9 +1212,21 @@ def run(args):
     if abs(effective_control_dt - control_dt) > 1e-9:
         raise RuntimeError(f"control_dt={control_dt} is not an integer multiple of physics_dt={physics_dt}")
 
-    print_startup(args, cfg, checkpoint, model, patched_links, joint_names, torque_limits, reset_info, base_name, ee_target_name)
+    print_startup(
+        args,
+        cfg,
+        checkpoint,
+        model,
+        patched_links,
+        joint_names,
+        torque_limits,
+        reset_info,
+        base_name,
+        ee_target_name,
+        force_command_target,
+    )
     print_keyboard_help(args)
-    if (args.ee_preset_keys or args.base_command_keys) and not args.viewer:
+    if (args.ee_command_keys or args.base_command_keys) and not args.viewer:
         print("WARNING: keyboard control flags need --viewer to receive keyboard input.")
 
     viewer_ctx = None
@@ -1134,11 +1234,11 @@ def run(args):
         mujoco_viewer = __import__("mujoco.viewer").viewer
 
         def key_callback(key: int):
-            if args.ee_preset_keys and ord("1") <= key <= ord("9"):
-                preset_idx = key - ord("1")
-                if preset_idx < len(EE_PRESETS):
-                    pending_ee_preset["idx"] = preset_idx
-                return
+            if args.ee_command_keys:
+                ee_event = ee_command_event_from_key(key, args)
+                if ee_event is not None:
+                    pending_ee_events.append(ee_event)
+                    return
             if args.base_command_keys:
                 base_event = base_command_event_from_key(key, args)
                 if base_event is not None:
@@ -1150,7 +1250,7 @@ def run(args):
         viewer_ctx = mujoco_viewer.launch_passive(
             model,
             data,
-            key_callback=key_callback if (args.ee_preset_keys or args.base_command_keys) else None,
+            key_callback=key_callback if (args.ee_command_keys or args.base_command_keys) else None,
         )
 
     def append_obs(step_idx: int):
@@ -1172,10 +1272,32 @@ def run(args):
             )
         if args.base_command_keys:
             commands[:3] = slew_base_command(commands[:3], base_command_target, args, control_dt)
-        if ee_preset_controller is not None and pending_ee_preset["idx"] is not None:
-            ee_preset_controller.select(pending_ee_preset["idx"], commands, elapsed_s)
-            pending_ee_preset["idx"] = None
-        update_ee_command(commands, args, elapsed_s, ee_preset_controller)
+        while pending_ee_events:
+            event_name, event_mode, event_value = pending_ee_events.popleft()
+            ee_keyboard_takeover["value"] = True
+            if event_mode == "delta":
+                ee_command_target[:] = clamp_ee_command(ee_command_target + event_value, cfg)
+            elif event_mode == "set":
+                ee_command_target[:] = clamp_ee_command(event_value, cfg)
+            else:
+                raise RuntimeError(f"Unknown EE command event mode: {event_mode}")
+            print(
+                "ee_command_target: "
+                f"{event_name} "
+                f"(r={ee_command_target[0]:.3f}, "
+                f"pitch={ee_command_target[1]:+.3f}, "
+                f"yaw={ee_command_target[2]:+.3f})"
+            )
+        if args.ee_command_keys:
+            if args.initial_ee_traj and not ee_keyboard_takeover["value"]:
+                update_ee_command(commands, args, elapsed_s)
+                ee_command_target[:] = clamp_ee_command(commands[3:6].copy(), cfg)
+            else:
+                commands[3:6] = slew_ee_command(commands[3:6], ee_command_target, args, control_dt)
+        else:
+            update_ee_command(commands, args, elapsed_s)
+        current_force_scale["value"] = force_schedule_scale(elapsed_s, args)
+        commands[9:15] = current_force_scale["value"] * force_command_target
         obs = build_single_obs(
             model,
             data,
@@ -1290,6 +1412,20 @@ def run(args):
                     f"w=({base_ang_vel[0]:+.3f},{base_ang_vel[1]:+.3f},{base_ang_vel[2]:+.3f}) "
                     f"action_max={np.max(np.abs(last_actions)):.3f} torque_max={np.max(np.abs(torques)):.2f}"
                 )
+                if np.any(force_command_target):
+                    print(
+                        "  force "
+                        f"scale={current_force_scale['value']:.3f} "
+                        f"ee={np.round(commands[9:12], 3).tolist()} "
+                        f"base={np.round(commands[12:15], 3).tolist()} "
+                        f"applied={args.apply_command_forces}"
+                    )
+                if args.ee_command_keys:
+                    print(
+                        "  ee_command "
+                        f"current={np.round(commands[3:6], 3).tolist()} "
+                        f"target={np.round(ee_command_target, 3).tolist()}"
+                    )
                 if args.debug:
                     print(
                         "  state "
