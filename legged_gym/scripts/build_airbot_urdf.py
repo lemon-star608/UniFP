@@ -2,7 +2,7 @@
 MJCF (obj-native frames). Reusable across go2arm and aliengoarm.
 
 Run with mujoco-capable python:
-    /root/code/UniLab/.venv/bin/python legged_gym/scripts/build_airbot_urdf.py
+    python legged_gym/scripts/build_airbot_urdf.py
 """
 import os
 import sys
@@ -13,14 +13,16 @@ import mujoco
 sys.path.insert(0, os.path.dirname(__file__))
 import mjcf2urdf_lib as L
 
-MJCF = "/root/code/UniLab/src/unilab/assets/robots/go2_arm/go2_with_arm_mjx_full_collision.xml"
-OUT = "/root/code/UniFP/resources/robots/go2arm/airbot.urdf"
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+MJCF = "/root/gpufree-data/benchmark/UniLab/src/unilab/assets/robots/go2_arm/go2_with_arm_mjx_full_collision.xml"
+OUT = os.path.join(ROOT, "resources", "robots", "go2arm", "airbot.urdf")
 MESH_REL = "meshes/airbot"  # relative to the URDF location
 
 # Arm subtree chain (parent -> child). arm_base is the root link of this URDF.
 # Names are mujoco body names; eef chain is fixed (no DOF).
 ARM_CHAIN = ["arm_base", "link1", "link2", "link3", "link4", "link5", "link6",
              "eef_connect_base_link", "g2_base_link", "g2_left_link", "g2_right_link"]
+KEEP_FIXED_BODIES = {"eef_connect_base_link", "g2_base_link", "g2_left_link", "g2_right_link"}
 
 
 def main():
@@ -40,18 +42,19 @@ def main():
     # joints: arm_base is root (no joint above it within this URDF); the rest
     # connect to their mujoco parent. arm_base's mujoco parent is arm_base_on_go2
     # which we skip here (the mount is added by the graft script).
-    # AirBot Play real motor torque limits (joint1-3=18, joint4-6=3 N.m). The
-    # MJCF actuatorfrcrange (24/8) is larger than the real motors; use the true
-    # spec so torque clipping / penalties match the hardware and the trained
-    # working version.
-    ARM_EFFORT = {"joint1": 18, "joint2": 18, "joint3": 18,
-                  "joint4": 3, "joint5": 3, "joint6": 3}
+    # MJCF actuator profile used for sim2sim with position targets.
+    ARM_EFFORT = {"joint1": 24, "joint2": 24, "joint3": 24,
+                  "joint4": 8, "joint5": 8, "joint6": 8}
     for nm in ARM_CHAIN:
         if nm == "arm_base":
             continue
         b = bid[nm]
         parent = L.body_name(m, m.body_parentid[b])
         jname = L.make_joint(robot, m, b, parent, nm)
+        if nm in KEEP_FIXED_BODIES:
+            for j in robot.findall("joint"):
+                if j.get("name") == f"{nm}_fixed":
+                    j.set("dont_collapse", "true")
         if jname in ARM_EFFORT:
             for j in robot.findall("joint"):
                 if j.get("name") == jname:

@@ -4,7 +4,7 @@ dont_collapse link so Isaac Gym's feet_indices (lookup by body name "foot")
 resolves.
 
 Run with mujoco-capable python:
-    /root/code/UniLab/.venv/bin/python legged_gym/scripts/build_go2_base_urdf.py
+    python legged_gym/scripts/build_go2_base_urdf.py
 """
 import os
 import sys
@@ -15,8 +15,9 @@ import mujoco
 sys.path.insert(0, os.path.dirname(__file__))
 import mjcf2urdf_lib as L
 
-MJCF = "/root/code/UniLab/src/unilab/assets/robots/go2_arm/go2_with_arm_mjx_full_collision.xml"
-OUT = "/root/code/UniFP/resources/robots/go2arm/go2_base.urdf"
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+MJCF = "/root/gpufree-data/benchmark/UniLab/src/unilab/assets/robots/go2_arm/go2_with_arm_mjx_full_collision.xml"
+OUT = os.path.join(ROOT, "resources", "robots", "go2arm", "go2_base.urdf")
 MESH_REL = "meshes/go2"
 
 LEGS = ["FL", "FR", "RL", "RR"]
@@ -40,13 +41,13 @@ def main():
     # --- slider_base_link (fixed mount on base, kept as on the real robot) - #
     L.make_link(robot, m, bid["slider_base_link"], mesh_path)
     L.make_joint(robot, m, bid["slider_base_link"], "base_link", "slider_base_link")
+    for j in robot.findall("joint"):
+        if j.get("name") == "slider_base_link_fixed":
+            j.set("dont_collapse", "true")
 
     # --- 4 legs: hip/thigh/calf revolute --------------------------------- #
-    # go2 real motor torque limits. The UniLab MJCF clamps all leg actuators to
-    # forcerange=24, which loses the knee's true 45.4 N.m. The knee carries the
-    # robot's weight against gravity, so a 24 N.m clip makes the legs collapse
-    # at spawn (calf torque starved). Use the official go2 values instead.
-    LEG_EFFORT = {"hip": 23.7, "thigh": 23.7, "calf": 45.43}
+    # MJCF actuator profile used for sim2sim with position targets.
+    LEG_EFFORT = {"hip": 24, "thigh": 24, "calf": 24}
     for nm in LEG_BODIES:
         b = bid[nm]
         parent = L.body_name(m, m.body_parentid[b])
@@ -61,7 +62,7 @@ def main():
             excl = (nm.split("_")[0],)   # "FL_calf" -> exclude geom "FL"
         L.make_link(robot, m, b, mesh_path, exclude_geoms=excl)
         jname = L.make_joint(robot, m, b, parent, nm)
-        # override effort with the real go2 motor limit
+        # override effort with the MJCF actuator force range
         seg = "calf" if "calf" in nm else ("thigh" if "thigh" in nm else "hip")
         for j in robot.findall("joint"):
             if j.get("name") == jname:

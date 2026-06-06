@@ -63,6 +63,20 @@ def quat_wxyz_to_rpy(q):
     return (float(roll), float(pitch), float(yaw))
 
 
+def quat_wxyz_to_mat(q):
+    """MuJoCo quat (w,x,y,z) -> 3x3 rotation matrix."""
+    w, x, y, z = q
+    n = np.sqrt(w * w + x * x + y * y + z * z)
+    if n == 0:
+        return np.eye(3)
+    w, x, y, z = w / n, x / n, y / n, z / n
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+        [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+        [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)],
+    ], dtype=float)
+
+
 def fmt(vals):
     return " ".join("{:.8g}".format(float(v)) for v in np.atleast_1d(vals))
 
@@ -145,6 +159,14 @@ def actuator_forcerange_for_joint(m, jid):
     return None
 
 
+def passive_dynamics_for_joint(m, jid):
+    """Return MuJoCo passive dynamics for a hinge joint as URDF-compatible values."""
+    dofadr = int(m.jnt_dofadr[jid])
+    damping = float(m.dof_damping[dofadr])
+    friction = float(m.dof_frictionloss[dofadr])
+    return damping, friction
+
+
 # ----------------------------- URDF emitters ----------------------------- #
 def add_inertial(link_el, m, bid):
     mass = float(m.body_mass[bid])
@@ -160,14 +182,19 @@ def add_inertial(link_el, m, bid):
     iquat = m.body_iquat[bid]
     diag = m.body_inertia[bid]  # principal moments, in the ipos/iquat frame
     inr = ET.SubElement(link_el, "inertial")
-    # URDF inertia is about the inertial-frame origin; we place origin at ipos
-    # with rpy from iquat, and use the diagonal principal inertia. (Off-diagonal
-    # terms are captured by the inertial-frame rotation, exactly as MJCF stores.)
-    rpy = quat_wxyz_to_rpy(iquat)
-    ET.SubElement(inr, "origin", {"xyz": fmt(ipos), "rpy": fmt(rpy)})
+    # Isaac Gym's URDF importer ignores <inertial><origin rpy=...> for inertia.
+    # Bake MuJoCo's principal-axis inertia into the link/body frame and emit the
+    # full tensor with rpy=0 so Isaac Gym and URDF/MJCF agree on dynamics.
+    R = quat_wxyz_to_mat(iquat)
+    inertia = R @ np.diag(diag) @ R.T
+    ET.SubElement(inr, "origin", {"xyz": fmt(ipos), "rpy": "0 0 0"})
     ET.SubElement(inr, "mass", {"value": f"{mass:.8g}"})
-    ET.SubElement(inr, "inertia", {"ixx": f"{diag[0]:.8g}", "ixy": "0", "ixz": "0",
-                                   "iyy": f"{diag[1]:.8g}", "iyz": "0", "izz": f"{diag[2]:.8g}"})
+    ET.SubElement(inr, "inertia", {"ixx": f"{inertia[0, 0]:.8g}",
+                                   "ixy": f"{inertia[0, 1]:.8g}",
+                                   "ixz": f"{inertia[0, 2]:.8g}",
+                                   "iyy": f"{inertia[1, 1]:.8g}",
+                                   "iyz": f"{inertia[1, 2]:.8g}",
+                                   "izz": f"{inertia[2, 2]:.8g}"})
 
 
 def add_geom(link_el, m, gid, mesh_path_fn, want_collision):
@@ -269,11 +296,33 @@ def make_joint(robot_el, m, bid, parent_name, child_name, jtype_default="revolut
     ET.SubElement(j, "axis", {"xyz": fmt(axis)})
     ET.SubElement(j, "limit", {"lower": f"{lo:.8g}", "upper": f"{hi:.8g}",
                                "effort": f"{effort:.8g}", "velocity": "20"})
-    # dynamics damping/friction = 0: PD handled by env + cfg gains (matches b2z1)
-    ET.SubElement(j, "dynamics", {"damping": "0", "friction": "0"})
+    damping, friction = passive_dynamics_for_joint(m, jid)
+    ET.SubElement(j, "dynamics", {"damping": f"{damping:.8g}", "friction": f"{friction:.8g}"})
     return jname
 
 
 def write_urdf(robot_el, out_path):
-    ET.indent(robot_el, space="  ")
+    indent_xml(robot_el)
     ET.ElementTree(robot_el).write(out_path, encoding="utf-8", xml_declaration=True)
+
+
+def indent_xml(root, space="  "):
+    if hasattr(ET, "indent"):
+        ET.indent(root, space=space)
+        return
+
+    def _indent(elem, level=0):
+        children = list(elem)
+        if not children:
+            return
+        i = "\n" + level * space
+        if not elem.text or not elem.text.strip():
+            elem.text = i + space
+        for child in children:
+            _indent(child, level + 1)
+            if not child.tail or not child.tail.strip():
+                child.tail = i + space
+        if not children[-1].tail or not children[-1].tail.strip():
+            children[-1].tail = i
+
+    _indent(root)

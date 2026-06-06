@@ -24,6 +24,28 @@ ARM_MOUNT_XYZ = "0.0045 0 0.0945"
 ARM_MOUNT_RPY = "0 0 0"
 
 
+def indent_xml(root, space="  "):
+    if hasattr(ET, "indent"):
+        ET.indent(root, space=space)
+        return
+
+    def _indent(elem, level=0):
+        children = list(elem)
+        if not children:
+            return
+        i = "\n" + level * space
+        if not elem.text or not elem.text.strip():
+            elem.text = i + space
+        for child in children:
+            _indent(child, level + 1)
+            if not child.tail or not child.tail.strip():
+                child.tail = i + space
+        if not children[-1].tail or not children[-1].tail.strip():
+            children[-1].tail = i
+
+    _indent(root)
+
+
 def main():
     base = ET.parse(BASE_URDF).getroot()
     arm = ET.parse(ARM_URDF).getroot()
@@ -41,7 +63,7 @@ def main():
         base.append(copy.deepcopy(joint))
 
     base.set("name", "go2arm")
-    ET.indent(base, space="  ")
+    indent_xml(base)
     ET.ElementTree(base).write(OUT_URDF, encoding="utf-8", xml_declaration=True)
 
     # --- sanity ---------------------------------------------------------- #

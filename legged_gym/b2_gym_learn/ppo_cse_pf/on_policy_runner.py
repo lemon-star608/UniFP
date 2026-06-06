@@ -75,6 +75,7 @@ class OnPolicyRunner:
         self.alg: PPO = alg_class(actor_critic, device=self.device, **self.alg_cfg)
         self.num_steps_per_env = self.cfg["num_steps_per_env"]
         self.save_interval = self.cfg["save_interval"]
+        self._sync_env_force_start_step()
 
         # init storage and model
         self.alg.init_storage(self.env.num_envs, self.num_steps_per_env, [self.env.num_obs], [self.env.num_privileged_obs],[self.env.num_pred_obs], [self.env.num_actions])
@@ -87,6 +88,11 @@ class OnPolicyRunner:
         self.current_learning_iteration = 0
         self.total_reward = 0
         _, _ = self.env.reset()
+
+    def _sync_env_force_start_step(self):
+        force_start_step = getattr(getattr(self.env.cfg, "commands", None), "force_start_step", None)
+        if force_start_step is not None:
+            self.env.force_start_global_step = force_start_step * self.num_steps_per_env
     
     def learn(self, num_learning_iterations, init_at_random_ep_len=False):
         # initialize writer
@@ -256,11 +262,12 @@ class OnPolicyRunner:
             if checkpoint_iter <= 0 or checkpoint_iter != filename_iter:
                 checkpoint_iter = filename_iter
         self.current_learning_iteration = checkpoint_iter
+        self._sync_env_force_start_step()
         if hasattr(self.env, "global_steps"):
             self.env.global_steps = checkpoint_iter * self.num_steps_per_env
-            force_start_step = getattr(getattr(self.env.cfg, "commands", None), "force_start_step", None)
-            if force_start_step is not None:
-                force_active = self.env.global_steps > force_start_step * self.num_steps_per_env
+            force_start_global_step = getattr(self.env, "force_start_global_step", None)
+            if force_start_global_step is not None:
+                force_active = self.env.global_steps >= force_start_global_step
                 print(
                     f"Restored env.global_steps={self.env.global_steps} "
                     f"(iteration={checkpoint_iter}, force_active={force_active})"
