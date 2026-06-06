@@ -122,11 +122,11 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
             if self.device == 'cpu':
                 self.gym.fetch_results(self.sim, True)
 
-            if self.global_steps > self.cfg.commands.force_start_step * 24:
-                # push gripper
-                self._push_gripper(torch.arange(self.num_envs, device=self.device))      
-                # push robot base 
-                # self._push_robot_base(torch.arange(self.num_envs, device=self.device)) 
+            self.forces.zero_()
+            if self._force_perturbations_active():
+                env_ids_all = torch.arange(self.num_envs, device=self.device)
+                self._push_gripper(env_ids_all)
+                self._push_robot_base(env_ids_all)
             self.gym.apply_rigid_body_force_tensors(self.sim, gymtorch.unwrap_tensor(self.forces), None, gymapi.GLOBAL_SPACE)
             self.gym.simulate(self.sim)
             self.gym.refresh_dof_state_tensor(self.sim)
@@ -724,8 +724,145 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
             self.env_frictions[env_id] = self.friction_coeffs[env_id]
         else:
             self.friction_coeffs = torch.ones([self.num_envs, 1, 1])
+        self._apply_selective_self_collision_filters(props, env_id)
         return props
-    
+
+    def _cache_rigid_shape_body_ids(self, robot_asset, body_names):
+        body_shape_indices = self.gym.get_asset_rigid_body_shape_indices(robot_asset)
+        self.body_shape_ids = {body_name: [] for body_name in body_names}
+        for body_id, body_name in enumerate(body_names):
+            shape_range = body_shape_indices[body_id]
+            self.body_shape_ids[body_name] = list(range(shape_range.start, shape_range.start + shape_range.count))
+
+    def _apply_selective_self_collision_filters(self, props, env_id):
+        enable_selective_self_collisions = getattr(
+            self.cfg.asset,
+            "enable_selective_self_collisions",
+            getattr(self.cfg.asset, "selective_self_collisions", False),
+        )
+        if not enable_selective_self_collisions:
+            return
+        if self.cfg.asset.self_collisions != -1:
+            return
+
+        exclude_groups = getattr(self.cfg.asset, "self_collision_exclude_groups", [])
+        exclude_pairs = getattr(self.cfg.asset, "self_collision_exclude_pairs", [])
+        if not hasattr(self, "body_shape_ids"):
+            raise RuntimeError("body_shape_ids must be cached before processing rigid shape props.")
+
+        bit_idx = 0
+        active_groups = []
+        skipped_groups = []
+        active_pairs = []
+        skipped_pairs = []
+
+        for group in exclude_groups:
+            shape_ids = []
+            active_bodies = []
+            missing_bodies = []
+            for body_name in group:
+                if body_name not in self.body_shape_ids:
+                    missing_bodies.append(body_name)
+                    continue
+
+                body_shape_ids = self.body_shape_ids[body_name]
+                if not body_shape_ids:
+                    missing_bodies.append(body_name)
+                    continue
+
+                shape_ids.extend(body_shape_ids)
+                active_bodies.append(body_name)
+
+            if len(active_bodies) < 2:
+                skipped_groups.append(tuple(group))
+                continue
+            if bit_idx >= 31:
+                raise RuntimeError("Too many selective self-collision exclude groups/pairs for 31 filter bits.")
+
+            mask = 1 << bit_idx
+            for shape_id in shape_ids:
+                props[shape_id].filter |= mask
+            active_groups.append(tuple(active_bodies))
+            if missing_bodies:
+                skipped_groups.append(tuple(missing_bodies))
+            bit_idx += 1
+
+        for body_a, body_b in exclude_pairs:
+            if body_a not in self.body_shape_ids or body_b not in self.body_shape_ids:
+                skipped_pairs.append((body_a, body_b))
+                continue
+
+            shape_ids_a = self.body_shape_ids[body_a]
+            shape_ids_b = self.body_shape_ids[body_b]
+            if not shape_ids_a or not shape_ids_b:
+                skipped_pairs.append((body_a, body_b))
+                continue
+            if bit_idx >= 31:
+                raise RuntimeError("Too many selective self-collision exclude groups/pairs for 31 filter bits.")
+
+            mask = 1 << bit_idx
+            for shape_id in shape_ids_a + shape_ids_b:
+                props[shape_id].filter |= mask
+            active_pairs.append((body_a, body_b))
+            bit_idx += 1
+
+        if env_id == 0:
+            self.self_collision_active_exclude_groups = active_groups
+            self.self_collision_skipped_exclude_groups = skipped_groups
+            self.self_collision_active_exclude_pairs = active_pairs
+            self.self_collision_skipped_exclude_pairs = skipped_pairs
+
+    def _lookup_dof_cfg_value(self, cfg_values, dof_name):
+        for key, value in cfg_values.items():
+            if key in dof_name:
+                return float(value)
+        return None
+
+    def _apply_passive_dof_props(self, props, env_id):
+        if not hasattr(self, "dof_names"):
+            raise RuntimeError("dof_names must be cached before processing DOF props.")
+
+        field_names = props.dtype.names or ()
+        passive_prop_names = ("damping", "friction", "armature")
+
+        if not getattr(self.cfg.asset, "enable_passive_dynamics", False):
+            zeroed_props = []
+            for prop_name in passive_prop_names:
+                if prop_name in field_names:
+                    props[prop_name][:] = 0.0
+                    zeroed_props.append(prop_name)
+            if env_id == 0:
+                self.passive_dof_props = {
+                    "enabled": False,
+                    "zeroed": zeroed_props,
+                }
+            return
+
+        prop_cfgs = (
+            ("damping", "passive_damping"),
+            ("friction", "passive_friction"),
+            ("armature", "passive_armature"),
+        )
+        diagnostics = {"enabled": True}
+        for prop_name, cfg_name in prop_cfgs:
+            cfg_values = getattr(self.cfg.asset, cfg_name, None)
+            if not cfg_values:
+                continue
+            if prop_name not in field_names:
+                raise RuntimeError(f"IsaacGym DOF properties do not expose '{prop_name}'.")
+
+            applied = []
+            for i, dof_name in enumerate(self.dof_names):
+                value = self._lookup_dof_cfg_value(cfg_values, dof_name)
+                if value is None:
+                    continue
+                props[prop_name][i] = value
+                applied.append((dof_name, value))
+            diagnostics[prop_name] = applied
+
+        if env_id == 0:
+            self.passive_dof_props = diagnostics
+
 
     def _process_dof_props(self, props, env_id):
         """ Callback allowing to store/change/randomize the DOF properties of each environment.
@@ -739,6 +876,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         Returns:
             [numpy.array]: Modified DOF properties
         """
+        self._apply_passive_dof_props(props, env_id)
         if env_id==0:
             self.dof_pos_limits = torch.zeros(self.num_dof, 2, dtype=torch.float, device=self.device, requires_grad=False)
             self.dof_vel_limits = torch.zeros(self.num_dof, dtype=torch.float, device=self.device, requires_grad=False)
@@ -809,11 +947,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
             rng_com_y = self.cfg.domain_rand.added_com_range_y
             rng_com_z = self.cfg.domain_rand.added_com_range_z
             rand_com = np.random.uniform([rng_com_x[0], rng_com_y[0], rng_com_z[0]], [rng_com_x[1], rng_com_y[1], rng_com_z[1]], size=(3, ))
-            # Match the WORKING version exactly: it applies the CoM perturbation
-            # to props[1]. Targeting the 6.9kg trunk (robot_base_idx) instead put
-            # a large CoM jitter on the heavy body and worsened spawn stability.
-            # Keep props[1] for now to reproduce the trained-OK behaviour.
-            props[1].com += gymapi.Vec3(*rand_com)
+            props[self.robot_base_idx].com += gymapi.Vec3(*rand_com)
         else:
             rand_com = np.zeros(3)
         
@@ -833,6 +967,14 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         if self.cfg.domain_rand.push_robots and  (self.common_step_counter % self.cfg.domain_rand.push_interval == 0):
             self._push_robots()
 
+    def _force_perturbations_active(self):
+        force_start_global_step = getattr(
+            self,
+            "force_start_global_step",
+            self.cfg.commands.force_start_step * 24,
+        )
+        return getattr(self, "global_steps", 0) >= force_start_global_step
+
     def _step_contact_targets(self):
         cycle_time = self.cfg.rewards.cycle_time
         standing_mask = ~self.get_walking_cmd_mask()
@@ -851,7 +993,10 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         self.commands[env_ids, 1] = torch_rand_float(self.command_ranges["lin_vel_y"][0], self.command_ranges["lin_vel_y"][1], (len(env_ids), 1), device=self.device).squeeze(1)
         self.commands[env_ids, 2] = torch_rand_float(self.command_ranges["ang_vel_yaw"][0], self.command_ranges["ang_vel_yaw"][1], (len(env_ids), 1), device=self.device).squeeze(1)
         
-        zero_cmd_mask = torch.rand(len(env_ids), dtype=torch.float, device=self.device, requires_grad=False) < self.cfg.commands.zero_vel_cmd_prob
+        zero_vel_cmd_prob = self.cfg.commands.zero_vel_cmd_prob
+        if self._force_perturbations_active():
+            zero_vel_cmd_prob = getattr(self.cfg.commands, "zero_vel_cmd_prob_after_force", zero_vel_cmd_prob)
+        zero_cmd_mask = torch.rand(len(env_ids), dtype=torch.float, device=self.device, requires_grad=False) < zero_vel_cmd_prob
         self.commands[env_ids, :3] *= ~zero_cmd_mask.unsqueeze(1)
 
         # set small commands to zero
@@ -1647,6 +1792,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         # save body names from the asset
         body_names = self.gym.get_asset_rigid_body_names(robot_asset)
         self.body_names_to_idx = self.gym.get_asset_rigid_body_dict(robot_asset)
+        self._cache_rigid_shape_body_ids(robot_asset, body_names)
         self.dof_names = self.gym.get_asset_dof_names(robot_asset)
         self.dof_wo_gripper_names = self.dof_names[:18]  # gripper FIXED -> full 18
         self.gripper_idx = self.body_names_to_idx[self.cfg.asset.gripper_name]

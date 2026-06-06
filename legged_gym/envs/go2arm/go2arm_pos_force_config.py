@@ -8,7 +8,8 @@ to URDF (resources/robots/go2arm/go2arm.urdf). Mirrors the B2Z1 task but:
   * Observation dims vs B2Z1 (17->18 actuated dof):
         num_single_obs:            73 -> 76   (+3: dof_pos/dof_vel/actions)
         single_num_privileged_obs: 149 -> 153 (+4: motor_strength + 2x dof + actions)
-    mass_params stays 22 (base + 16 leg/foot links collapse to 17, same as b2z1).
+    mass_params stays 22 for policy compatibility: base mass, base COM,
+    gripper mass, and the legacy 17-link leg/base randomization slots.
   * Gains/poses aligned to UniLab go2_arm; goal_ee re-scaled for AirBot reach.
 """
 from legged_gym.envs.base.legged_robot_config import LeggedRobotCfg, LeggedRobotCfgPPO
@@ -50,7 +51,7 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         orn_error_scale = [1, 1, 1]
 
     class init_state( LeggedRobotCfg.init_state ):
-        pos = [0.0, 0.0, 0.42]   # spawn height (Isaac-Gym verified, go2 stands lower than b2)
+        pos = [0.0, 0.0, 0.3235]   # spawn height: foot spheres start near contact on flat ground
         default_joint_angles = {  # = target angles [rad] when action = 0.0
             'FL_hip_joint': 0.1,
             'FL_thigh_joint': 0.8,
@@ -85,13 +86,13 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
     class domain_rand:
         observe_priv = True
         randomize_friction = True
-        friction_range = [0.3, 2.0]
+        friction_range = [0.5, 1.8]
         randomize_base_mass = True
-        added_mass_range = [0., 15.]
+        added_mass_range = [0., 4.]
         randomize_base_com = True
-        added_com_range_x = [-0.15, 0.15]
-        added_com_range_y = [-0.15, 0.15]
-        added_com_range_z = [-0.15, 0.15]
+        added_com_range_x = [-0.05, 0.05]
+        added_com_range_y = [-0.05, 0.05]
+        added_com_range_z = [-0.05, 0.05]
         randomize_leg_mass = False
         leg_mass_scale_range = [-0.20, 0.20]
         randomize_motor = True
@@ -103,11 +104,14 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         restitution_range = [0.0, 1.0]
 
         randomize_gripper_mass = True
-        gripper_added_mass_range = [0, 0.2]
+        gripper_added_mass_range = [0, 0.12]
 
+        # Root-velocity push DR. This starts immediately when enabled and is not
+        # gated by commands.force_start_step; zero-command pushes are amplified
+        # 2.5x inside _push_robots().
         push_robots = True
         push_interval_s = 8
-        max_push_vel_xy = 0.8
+        max_push_vel_xy = 0.3
 
     class env( LeggedRobotCfg.env ):
         num_gripper_joints = 0   # fixed gripper -> no gripper DOF
@@ -118,7 +122,7 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         num_single_obs = 76          # 73 (b2z1) + 3 (dof_pos/dof_vel/actions: 17->18)
         num_pred_obs = 12
         num_observations = int(frame_stack * num_single_obs)
-        single_num_privileged_obs = 153  # 149 (b2z1) + 4 (motor_strength + 2x dof + actions); mass stays 22
+        single_num_privileged_obs = 153  # 149 (b2z1) + 4 (motor_strength + 2x dof + actions); mass_params stays 22
         num_privileged_obs = int(c_frame_stack * single_num_privileged_obs)
 
         observe_gait_commands = False
@@ -147,43 +151,43 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
 
         # Push gripper (force applied at the ee_gripper_link frame)
         push_gripper_stators = True
-        push_gripper_interval_s_cmd = [3.5, 9.0]
-        push_gripper_duration_s_cmd = [1.0, 3.0]
-        gripper_forced_prob_cmd = 0.8
-        push_gripper_interval_s_ext = [3.5, 9.0]
-        push_gripper_duration_s_ext = [1.0, 3.0]
-        gripper_forced_prob_ext = 0.8
+        push_gripper_interval_s_cmd = [5.0, 10.0]
+        push_gripper_duration_s_cmd = [0.5, 1.5]
+        gripper_forced_prob_cmd = 0.4
+        push_gripper_interval_s_ext = [6.0, 12.0]
+        push_gripper_duration_s_ext = [0.5, 1.5]
+        gripper_forced_prob_ext = 0.3
         randomize_gripper_force_gains = True
         gripper_force_kp_range = [200., 200.]
         gripper_force_kd_range = [3.0, 3.0]
         gripper_prop_kd = 0.1
 
-        max_push_force_xyz_gripper_cmd = [-60, 60]
-        max_push_force_xyz_gripper_ext = [-60, 60]
+        max_push_force_xyz_gripper_cmd = [-18, 18]
+        max_push_force_xyz_gripper_ext = [-15, 15]
 
-        settling_time_force_gripper_s = 1.0
+        settling_time_force_gripper_s = 0.5
 
         # Push base
         push_robot_base = True
-        push_base_interval_s_cmd = [3.5, 9.0]
-        push_base_duration_s_cmd = [1.0, 3.0]
-        base_forced_prob_cmd = 0.8
-        push_base_interval_s_ext = [6.0, 12.0]
-        push_base_duration_s_ext = [1.0, 3.0]
-        base_forced_prob_ext = 0.8
+        push_base_interval_s_cmd = [5.0, 10.0]
+        push_base_duration_s_cmd = [0.5, 1.5]
+        base_forced_prob_cmd = 0.4
+        push_base_interval_s_ext = [8.0, 14.0]
+        push_base_duration_s_ext = [0.5, 1.5]
+        base_forced_prob_ext = 0.3
         randomize_base_force_gains = True
         base_force_kp_range = [200., 200.]
         base_force_kd_range = [200.0, 200.0]
         base_prop_kd = 0.1
 
-        max_push_force_xyz_base_cmd = [-50, 50]
-        max_push_force_xyz_base_ext = [-50, 50]
+        max_push_force_xyz_base_cmd = [-25, 25]
+        max_push_force_xyz_base_ext = [-20, 20]
 
-        force_z_base_ext_scale = 0.1
+        force_z_base_ext_scale = 0.05
 
-        settling_time_force_base_s = 3.0
+        settling_time_force_base_s = 1.0
 
-        force_start_step = 8000
+        force_start_step = 6000
 
     class terrain:
         mesh_type = 'trimesh'
@@ -234,17 +238,16 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
 
     class control( LeggedRobotCfg.control ):
         control_type = 'P'
-        # Substring-matched against dof names. Gains are the ISAAC-GYM-verified
-        # values (NOT UniLab/MuJoCo numbers -- PD gains are NOT comparable across
-        # engines; UniLab's leg_kp=60 is a MuJoCo value and leaves the legs far
-        # too soft in PhysX, so the robot collapses under the arm). Legs reuse
-        # go2/b2 PhysX gains; arm uses the values that trained successfully.
-        stiffness = {'hip': 300., 'thigh': 300., 'calf': 500.,
-                     'joint1': 64., 'joint2': 128., 'joint3': 64.,
-                     'joint4': 64., 'joint5': 64., 'joint6': 64.}  # [N*m/rad]
-        damping = {'hip': 7.5, 'thigh': 7.5, 'calf': 12.5,
-                   'joint1': 1.5, 'joint2': 3.0, 'joint3': 1.5,
-                   'joint4': 1.5, 'joint5': 1.5, 'joint6': 1.5}     # [N*m*s/rad]
+        # Substring-matched against dof names. MJCF-aligned position-servo
+        # profile so policies trained in IsaacGym can be evaluated with the
+        # real MuJoCo actuator path (`data.ctrl = target_q`) without changing
+        # the low-level gains at sim2sim time.
+        stiffness = {'hip': 50., 'thigh': 50., 'calf': 50.,
+                     'joint1': 35., 'joint2': 35., 'joint3': 35.,
+                     'joint4': 35., 'joint5': 35., 'joint6': 35.}  # [N*m/rad]
+        damping = {'hip': 0.5, 'thigh': 0.5, 'calf': 0.5,
+                   'joint1': 0., 'joint2': 0., 'joint3': 0.,
+                   'joint4': 0., 'joint5': 0., 'joint6': 0.}     # [N*m*s/rad]
         action_scale = 0.25
         decimation = 4
 
@@ -260,13 +263,47 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
         gripper_name = "ee_gripper_link"
         penalize_contacts_on = ["thigh", "calf", "base_link"]
         terminate_after_contacts_on = []
-        # 1 = DISABLE self-collisions. The UniLab MJCF uses <exclude> to skip
-        # self-collision between adjacent/overlapping arm+gripper bodies, but URDF
-        # has no exclude mechanism and our converted geometry has overlapping
-        # collision boxes (e.g. link6 box and g2_base_link box coincide via fixed
-        # joints). With self-collisions enabled (0) those overlaps generate huge
-        # contact forces at spawn and the robot is blown over. Disable them.
-        self_collisions = 1  # 1 to disable, 0 to enable...bitwise filter
+        armature = 0.0
+        # Default-off to reproduce the Jun05_14-39-03_ training setup. When this
+        # is False, _apply_passive_dof_props() explicitly zeros URDF-imported
+        # damping/friction/armature so nonzero URDF dynamics do not leak in.
+        enable_passive_dynamics = False
+        # Passive joint dynamics copied from the UniLab MJCF. These are physical
+        # joint terms, not the policy/action PD derivative gains.
+        passive_damping = {'hip': 0.5, 'thigh': 0.5, 'calf': 0.5,
+                           'joint1': 0.2, 'joint2': 0.2, 'joint3': 0.2,
+                           'joint4': 0.1, 'joint5': 0.1, 'joint6': 0.1}
+        passive_friction = {'hip': 0.2, 'thigh': 0.2, 'calf': 0.2,
+                            'joint1': 1.0, 'joint2': 1.0, 'joint3': 1.0,
+                            'joint4': 0.5, 'joint5': 0.5, 'joint6': 0.5}
+        passive_armature = {'hip': 0.01, 'thigh': 0.01, 'calf': 0.01,
+                            'joint1': 0.01, 'joint2': 0.01, 'joint3': 0.01,
+                            'joint4': 0.01, 'joint5': 0.01, 'joint6': 0.01}
+        # Default-off to reproduce the Jun05_14-39-03_ training setup.
+        # In IsaacGym, filter=0 enables all self-collisions, filter=1 disables
+        # them, and filter=-1 uses per-shape filters. To test selective
+        # self-collision later, set self_collisions=-1 and
+        # enable_selective_self_collisions=True.
+        self_collisions = 1
+        enable_selective_self_collisions = False
+        selective_self_collisions = False
+        self_collision_exclude_groups = [
+            ("base_link", "slider_base_link", "arm_base"),
+            ("base_link", "FL_hip", "FL_thigh", "FL_calf", "FL_foot"),
+            ("base_link", "FR_hip", "FR_thigh", "FR_calf", "FR_foot"),
+            ("base_link", "RL_hip", "RL_thigh", "RL_calf", "RL_foot"),
+            ("base_link", "RR_hip", "RR_thigh", "RR_calf", "RR_foot"),
+            ("link6", "eef_connect_base_link", "g2_base_link", "g2_left_link", "g2_right_link", "ee_gripper_link"),
+        ]
+        self_collision_exclude_pairs = [
+            ("arm_base", "link1"),
+            ("arm_base", "link2"),
+            ("link1", "link2"),
+            ("link2", "link3"),
+            ("link3", "link4"),
+            ("link4", "link5"),
+            ("link5", "link6"),
+        ]
         # Meshes are obj from MuJoCo (no SolidWorks flip needed).
         flip_visual_attachments = False
 
