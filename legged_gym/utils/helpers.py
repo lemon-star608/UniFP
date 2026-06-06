@@ -102,6 +102,8 @@ def update_cfg_from_args(env_cfg, cfg_train, args):
             env_cfg.env.num_envs = args.num_envs
         if args.observe_gait_commands:
             env_cfg.env.observe_gait_commands = True
+        if getattr(args, "enable_passive_dynamics", False):
+            env_cfg.asset.enable_passive_dynamics = True
         if getattr(args, "enable_selective_self_collisions", False):
             env_cfg.asset.self_collisions = -1
             env_cfg.asset.enable_selective_self_collisions = True
@@ -142,6 +144,12 @@ def get_args():
         {"name": "--flat_terrain", "action": "store_true", "default": False,  "help": "Flat the terrain"},
         {"name": "--max_iterations", "type": int, "help": "Maximum number of training iterations. Overrides config file if provided."},
         {"name": "--observe_gait_commands", "action": "store_true", "help": "if observe gait commands, ref to <walk these ways>"},
+        {
+            "name": "--enable_passive_dynamics",
+            "action": "store_true",
+            "default": False,
+            "help": "Enable MJCF-aligned passive DOF damping/friction/armature for training.",
+        },
         {
             "name": "--enable_selective_self_collisions",
             "action": "store_true",
