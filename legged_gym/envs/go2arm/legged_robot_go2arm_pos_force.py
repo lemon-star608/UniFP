@@ -1146,7 +1146,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
     def _reset_dofs(self, env_ids):
         """ Resets DOF position and velocities of selected environmments
         Leg positions are randomly selected within 0.5:1.5 x default
-        positions. Arm positions use per-DOF delta ranges from the config.
+        positions. Arm positions are offset by a uniform +/-0.5 rad delta.
         Velocities are set to zero.
 
         Args:
@@ -1154,14 +1154,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         """
         self.dof_pos[env_ids] = self.default_dof_pos
         self.dof_pos[env_ids, :12] = self.default_dof_pos[:, :12]* torch_rand_float(0.5, 1.5, (len(env_ids), 12), device=self.device)
-        arm_rand = torch.rand((len(env_ids), self.num_actions - 12), device=self.device)
-        arm_delta = self.arm_reset_delta_low + arm_rand * (self.arm_reset_delta_high - self.arm_reset_delta_low)
-        self.dof_pos[env_ids, 12:self.num_actions] += arm_delta
-        self.dof_pos[env_ids, 12:self.num_actions] = torch.clip(
-            self.dof_pos[env_ids, 12:self.num_actions],
-            self.dof_pos_limits[12:self.num_actions, 0],
-            self.dof_pos_limits[12:self.num_actions, 1],
-        )
+        self.dof_pos[env_ids, 12:18] += torch_rand_float(-0.5, 0.5, (len(env_ids), self.num_actions-12), device=self.device)
         self._reset_locked_action_dofs(env_ids)
         self.dof_vel[env_ids] = 0.
 
@@ -1672,14 +1665,6 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
                     print(f"PD gain of joint {name} were not defined, setting them to zero")
         self.default_dof_pos = self.default_dof_pos.unsqueeze(0)
         self.default_dof_pos_wo_gripper = self.default_dof_pos[:, :18]  # gripper FIXED -> full 18
-        arm_reset_delta_cfg = getattr(self.cfg.init_state, "arm_reset_dof_delta_ranges", {})
-        self.arm_reset_delta_low = torch.zeros(self.num_actions - 12, dtype=torch.float, device=self.device)
-        self.arm_reset_delta_high = torch.zeros(self.num_actions - 12, dtype=torch.float, device=self.device)
-        for i, name in enumerate(self.dof_wo_gripper_names[12:self.num_actions]):
-            delta_range = arm_reset_delta_cfg.get(name, [0.0, 0.0])
-            self.arm_reset_delta_low[i] = float(delta_range[0])
-            self.arm_reset_delta_high[i] = float(delta_range[1])
-
         locked_action_dof_names = getattr(self.cfg.control, "locked_action_dof_names", [])
         locked_action_indices = []
         for name in locked_action_dof_names:

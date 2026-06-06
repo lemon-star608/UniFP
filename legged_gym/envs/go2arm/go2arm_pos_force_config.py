@@ -35,13 +35,11 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
             z_invariant_offset = 0.6   # relative to terrain (go2 lower than b2)
 
         class ranges:
-            # Matches the arm home pose below.  Keeping start=end avoids an
-            # automatic arm motion immediately after reset.
-            init_pos_start = [0.174, 0.66, 0]
-            init_pos_end = [0.174, 0.66, 0]
+            init_pos_start = [0.5, np.pi/4, 0]
+            init_pos_end = [0.5, 0, 0]
             # AirBot Play reach ~0.6 m (shorter than Z1). Keep a conservative
             # spherical workspace so EE goals stay reachable.
-            pos_l = [0.10, 0.60]
+            pos_l = [0.25, 0.60]
             pos_p = [-2 * np.pi / 5, 2 * np.pi / 5]
             pos_y = [-3 * np.pi / 5, 3 * np.pi / 5]
 
@@ -71,21 +69,13 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
             'RR_thigh_joint': 0.8,
             'RR_calf_joint': -1.5,
 
-            # AirBot Play 6-DOF arm home pose.
+            # AirBot Play 6-DOF arm folded home pose.
             'joint1': 0.0,    # [-3.14, 2.09]
-            'joint2': -0.3,   # [-2.96, 0.17]
-            'joint3': 0.3,    # [-0.087, 3.14]
-            'joint4': 1.6,    # [-2.96, 2.96]
+            'joint2': -1.0,   # [-2.96, 0.17]
+            'joint3': 1.5,    # [-0.087, 3.14]
+            'joint4': 0.0,    # [-2.96, 2.96]
             'joint5': 0.0,    # [-1.74, 1.74]
-            'joint6': -1.6,   # [-3.14, 3.14]
-        }
-        arm_reset_dof_delta_ranges = {
-            'joint1': [-0.15, 0.15],
-            'joint2': [-0.15, 0.15],
-            'joint3': [-0.15, 0.15],
-            'joint4': [-0.15, 0.15],
-            'joint5': [-0.15, 0.15],
-            'joint6': [-0.15, 0.15],
+            'joint6': 0.0,    # [-3.14, 3.14]
         }
         rand_yaw_range = np.pi/2
         origin_perturb_range = 0.5
@@ -246,16 +236,14 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
 
     class control( LeggedRobotCfg.control ):
         control_type = 'P'
-        # Substring-matched against dof names. MJCF-aligned position-servo
-        # profile so policies trained in IsaacGym can be evaluated with the
-        # real MuJoCo actuator path (`data.ctrl = target_q`) without changing
-        # the low-level gains at sim2sim time.
-        stiffness = {'hip': 50., 'thigh': 50., 'calf': 50.,
-                     'joint1': 35., 'joint2': 35., 'joint3': 35.,
-                     'joint4': 35., 'joint5': 35., 'joint6': 35.}  # [N*m/rad]
-        damping = {'hip': 0.5, 'thigh': 0.5, 'calf': 0.5,
-                   'joint1': 0., 'joint2': 0., 'joint3': 0.,
-                   'joint4': 0., 'joint5': 0., 'joint6': 0.}     # [N*m*s/rad]
+        # Substring-matched against dof names. Keep this profile synchronized
+        # with the MJCF affine actuators used by strict sim2sim.
+        stiffness = {'hip': 60., 'thigh': 60., 'calf': 60.,
+                     'joint1': 95., 'joint2': 115., 'joint3': 100.,
+                     'joint4': 52., 'joint5': 54., 'joint6': 55.}  # [N*m/rad]
+        damping = {'hip': 2.0, 'thigh': 2.0, 'calf': 2.0,
+                   'joint1': 3.5, 'joint2': 3.8, 'joint3': 2.5,
+                   'joint4': 1.5, 'joint5': 1.5, 'joint6': 1.5}     # [N*m*s/rad]
         action_scale = 0.25
         locked_action_dof_names = []
         decimation = 4

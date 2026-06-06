@@ -49,7 +49,7 @@
     <default class="go2">
       <geom friction="0.6" margin="0.001" condim="1" />
       <joint axis="0 1 0" damping="0.5" armature="0.01" frictionloss="0.2" />
-      <general forcerange="-24 24" biastype="affine" gainprm="50 0 0" biasprm="0 -50 -0.5" />
+      <general forcerange="-24 24" biastype="affine" gainprm="60 0 0" biasprm="0 -60 -2" />
 
       <default class="abduction">
         <joint axis="1 0 0" range="-1.0472 1.0472" />
@@ -374,12 +374,12 @@
     <general class="knee" name="RR_calf" joint="RR_calf_joint" />
     
     
-    <position joint="joint1" class="joint1" forcerange="-24 24" forcelimited="true" ctrllimited="true" />
-    <position joint="joint2" class="joint2" forcerange="-24 24" forcelimited="true" ctrllimited="true" />
-    <position joint="joint3" class="joint3" forcerange="-24 24" forcelimited="true" ctrllimited="true" />
-    <position joint="joint4" class="joint4" forcerange="-8 8" forcelimited="true" ctrllimited="true" />
-    <position joint="joint5" class="joint5" forcerange="-8 8" forcelimited="true" ctrllimited="true" />
-    <position joint="joint6" class="joint6" forcerange="-8 8" forcelimited="true" ctrllimited="true" />
+    <general joint="joint1" biastype="affine" gainprm="95 0 0" biasprm="0 -95 -3.5" ctrlrange="-3.1416 2.0944" forcerange="-24 24" forcelimited="true" ctrllimited="true" />
+    <general joint="joint2" biastype="affine" gainprm="115 0 0" biasprm="0 -115 -3.8" ctrlrange="-2.9671 0.17453" forcerange="-24 24" forcelimited="true" ctrllimited="true" />
+    <general joint="joint3" biastype="affine" gainprm="100 0 0" biasprm="0 -100 -2.5" ctrlrange="-0.087266 3.1416" forcerange="-24 24" forcelimited="true" ctrllimited="true" />
+    <general joint="joint4" biastype="affine" gainprm="52 0 0" biasprm="0 -52 -1.5" ctrlrange="-3.0107 3.0107" forcerange="-8 8" forcelimited="true" ctrllimited="true" />
+    <general joint="joint5" biastype="affine" gainprm="54 0 0" biasprm="0 -54 -1.5" ctrlrange="-1.7628 1.7628" forcerange="-8 8" forcelimited="true" ctrllimited="true" />
+    <general joint="joint6" biastype="affine" gainprm="55 0 0" biasprm="0 -55 -1.5" ctrlrange="-3.0107 3.0107" forcerange="-8 8" forcelimited="true" ctrllimited="true" />
   
   </actuator>
 
