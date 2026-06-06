@@ -1,13 +1,11 @@
-"""Strict MuJoCo sim2sim runner for the go2arm_pos_force policy.
+"""Minimal MuJoCo sim2sim runner for the go2arm_pos_force policy.
 
-This script is intentionally explicit about every training-to-MuJoCo contract:
+The runner keeps the sim2sim contract strict:
 
-* controlled joint order
-* observation layout
-* quaternion convention
-* base velocity frame
-* PD target and torque limits
-* policy/control timestep vs MuJoCo internal timestep
+* the MJCF joint order must match training
+* the actor observation layout is reproduced exactly
+* policy actions are position targets for the MJCF actuators
+* base, EE target, and force commands are driven by keyboard input
 
 It avoids importing legged_gym.envs.__init__ so it can run without Isaac Gym.
 """
@@ -20,10 +18,8 @@ import importlib.util
 import io
 import re
 import sys
-import tempfile
 import time
 import types
-import xml.etree.ElementTree as ET
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,12 +59,25 @@ CONTROLLED_JOINTS = [
 NUM_CONTROLLED = len(CONTROLLED_JOINTS)
 
 DEFAULT_MJCF_MODEL = ROOT / "resources/robots/go2arm/mujoco/go2_with_arm_unilab_base_quat_training.xml"
-DEFAULT_URDF_MODEL = ROOT / "resources/robots/go2arm/go2arm.urdf"
 LOG_ROOT = ROOT / "logs/go2arm_pos_force"
+
 GLFW_KEY_LEFT = 263
 GLFW_KEY_RIGHT = 262
 GLFW_KEY_DOWN = 264
 GLFW_KEY_UP = 265
+
+BASE_CMD_STEP = 0.1
+YAW_CMD_STEP = 0.1
+BASE_CMD_SLEW_LIN = 0.6
+BASE_CMD_SLEW_YAW = 1.0
+
+EE_RADIUS_STEP = 0.02
+EE_ANGLE_STEP = 0.05
+EE_SLEW_RADIUS = 0.25
+EE_SLEW_ANGLE = 0.8
+
+KEY_FORCE_DURATION = 1.0
+WARMUP_ZERO_STEPS = 1
 
 
 @dataclass(frozen=True)
@@ -130,7 +139,6 @@ Go2ArmPosForceRoughCfg, Go2ArmPosForceRoughCfgPPO = load_cfg_classes()
 
 
 def parse_args():
-    cfg = Go2ArmPosForceRoughCfg()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, default=DEFAULT_MJCF_MODEL)
     parser.add_argument("--checkpoint", type=Path, default=None)
@@ -142,191 +150,6 @@ def parse_args():
     parser.add_argument("--fail-on-fall", action="store_true")
     parser.add_argument("--viewer", action="store_true")
     parser.add_argument("--realtime", action="store_true")
-
-    parser.add_argument("--lin-vel-x", type=float, default=0.25)
-    parser.add_argument("--lin-vel-y", type=float, default=0.0)
-    parser.add_argument("--ang-vel-yaw", type=float, default=0.0)
-    parser.add_argument(
-        "--base-command-keys",
-        action="store_true",
-        help="With --viewer, use W/S/A/D/Q/E to increment base velocity commands. X stops, C restores CLI defaults.",
-    )
-    parser.add_argument("--key-lin-vel", type=float, default=0.1, help="Linear velocity increment per key press.")
-    parser.add_argument("--key-yaw-vel", type=float, default=0.1, help="Yaw velocity increment per key press.")
-    parser.add_argument(
-        "--base-command-slew-lin",
-        type=float,
-        default=0.6,
-        help="Max linear command change per second from keyboard targets. <=0 disables slew limiting.",
-    )
-    parser.add_argument(
-        "--base-command-slew-yaw",
-        type=float,
-        default=1.0,
-        help="Max yaw command change per second from keyboard targets. <=0 disables slew limiting.",
-    )
-    parser.add_argument("--ee-radius", type=float, default=cfg.goal_ee.ranges.init_pos_start[0])
-    parser.add_argument("--ee-pitch", type=float, default=cfg.goal_ee.ranges.init_pos_start[1])
-    parser.add_argument("--ee-yaw", type=float, default=cfg.goal_ee.ranges.init_pos_start[2])
-    parser.add_argument("--ee-target-radius", type=float, default=cfg.goal_ee.ranges.init_pos_end[0])
-    parser.add_argument("--ee-target-pitch", type=float, default=cfg.goal_ee.ranges.init_pos_end[1])
-    parser.add_argument("--ee-target-yaw", type=float, default=cfg.goal_ee.ranges.init_pos_end[2])
-    parser.add_argument("--ee-traj-time", type=float, default=2.0)
-    parser.add_argument(
-        "--hold-ee-start",
-        action="store_true",
-        help="Hold the initial EE spherical command instead of running the startup start->target trajectory.",
-    )
-    parser.add_argument(
-        "--initial-ee-traj",
-        action="store_true",
-        help="Run the startup EE start->target trajectory instead of holding the initial EE command.",
-    )
-    parser.add_argument("--ee-roll-cmd", type=float, default=0.0)
-    parser.add_argument("--ee-pitch-cmd", type=float, default=0.0)
-    parser.add_argument("--ee-yaw-cmd", type=float, default=0.0)
-    parser.add_argument("--ee-force-x", type=float, default=0.0)
-    parser.add_argument("--ee-force-y", type=float, default=0.0)
-    parser.add_argument("--ee-force-z", type=float, default=0.0)
-    parser.add_argument("--base-force-x", type=float, default=0.0)
-    parser.add_argument("--base-force-y", type=float, default=0.0)
-    parser.add_argument("--base-force-z", type=float, default=0.0)
-    parser.add_argument(
-        "--apply-command-forces",
-        action="store_true",
-        help="Physically apply commands[9:15] as external MuJoCo forces. Off by default.",
-    )
-    parser.add_argument(
-        "--force-start-time",
-        type=float,
-        default=0.0,
-        help="Seconds before commands[9:15] become active. Applies to both policy obs and physical force application.",
-    )
-    parser.add_argument(
-        "--force-duration",
-        type=float,
-        default=-1.0,
-        help="Seconds to keep commands[9:15] active after --force-start-time. <0 keeps them active forever.",
-    )
-    parser.add_argument(
-        "--force-ramp-time",
-        type=float,
-        default=0.0,
-        help="Seconds used to ramp force commands in/out. 0 applies a step change.",
-    )
-    parser.add_argument(
-        "--force-command-keys",
-        action="store_true",
-        help="With --viewer, trigger fixed-duration force pulses from the keyboard.",
-    )
-    parser.add_argument(
-        "--key-base-force",
-        type=float,
-        default=abs(cfg.commands.max_push_force_xyz_base_cmd[1]),
-        help="Base force magnitude for keyboard force pulses.",
-    )
-    parser.add_argument(
-        "--key-ee-force",
-        type=float,
-        default=abs(cfg.commands.max_push_force_xyz_gripper_cmd[1]),
-        help="EE force magnitude for keyboard force pulses.",
-    )
-    parser.add_argument(
-        "--key-force-duration",
-        type=float,
-        default=1.0,
-        help="Duration in seconds for each keyboard force pulse.",
-    )
-
-    parser.add_argument("--base-height", type=float, default=cfg.init_state.pos[2])
-    parser.add_argument("--reset-height", choices=["auto", "cfg"], default="auto")
-    parser.add_argument("--floor-friction", type=float, default=None)
-    parser.add_argument("--floor-size", type=float, default=50.0)
-    parser.add_argument("--no-floor", action="store_true")
-    parser.add_argument(
-        "--contact-margin",
-        type=float,
-        default=cfg.sim.physx.contact_offset,
-        help="Robot/floor contact margin. Defaults to Isaac Gym contact_offset.",
-    )
-    parser.add_argument(
-        "--physics-dt",
-        type=float,
-        default=None,
-        help="MuJoCo internal dt. Defaults to cfg.sim.dt / 2; policy dt is unchanged.",
-    )
-    parser.add_argument("--integrator", choices=["euler", "implicitfast", "implicit", "rk4"], default="euler")
-    parser.add_argument(
-        "--self-collision-mode",
-        choices=["selective", "disabled"],
-        default="selective",
-        help="selective keeps source-model contact excludes; disabled removes robot self-collisions.",
-    )
-    parser.add_argument(
-        "--enable-self-collisions",
-        action="store_true",
-        help="Deprecated alias for --self-collision-mode selective.",
-    )
-
-    parser.add_argument("--zero-actions", action="store_true")
-    parser.add_argument("--action-clip", type=float, default=None)
-    parser.add_argument("--action-filter", type=float, default=1.0)
-    parser.add_argument(
-        "--control-mode",
-        choices=["mjcf-position", "training-pd"],
-        default="mjcf-position",
-        help=(
-            "mjcf-position sends policy position targets to MJCF actuators via data.ctrl. "
-            "training-pd reproduces IsaacGym training PD and writes torques to qfrc_applied."
-        ),
-    )
-    parser.add_argument(
-        "--actuator-profile",
-        choices=["xml", "training"],
-        default="xml",
-        help=(
-            "Only affects mjcf-position mode. 'xml' uses the MJCF actuator gains/limits. "
-            "'training' rewrites MJCF actuator gains/limits to the IsaacGym training PD while still using data.ctrl."
-        ),
-    )
-    parser.add_argument("--kp-scale", type=float, default=1.0)
-    parser.add_argument("--kd-scale", type=float, default=1.0)
-    parser.add_argument(
-        "--keep-mjcf-actuators",
-        action="store_true",
-        help="Only affects training-pd mode. Keeps MJCF actuators active in addition to qfrc_applied.",
-    )
-    parser.add_argument("--zero-passive-dynamics", action="store_true")
-    parser.add_argument("--warmup-zero-steps", type=int, default=1)
-    parser.add_argument("--history-init", choices=["zeros", "repeat"], default="zeros")
-    parser.add_argument("--debug", action="store_true")
-    parser.add_argument("--debug-torques", action="store_true")
-    parser.add_argument("--debug-contacts", action="store_true")
-    parser.add_argument("--verbose-policy", action="store_true")
-    parser.add_argument(
-        "--ee-command-keys",
-        action="store_true",
-        help="With --viewer, use I/K radius, U/O pitch, J/L yaw to increment the EE spherical target.",
-    )
-    parser.add_argument("--key-ee-radius", type=float, default=0.02, help="EE radius increment per key press.")
-    parser.add_argument("--key-ee-angle", type=float, default=0.05, help="EE pitch/yaw increment per key press.")
-    parser.add_argument(
-        "--ee-command-slew-radius",
-        type=float,
-        default=0.25,
-        help="Max EE radius command change per second. <=0 disables slew limiting.",
-    )
-    parser.add_argument(
-        "--ee-command-slew-angle",
-        type=float,
-        default=0.8,
-        help="Max EE pitch/yaw command change per second. <=0 disables slew limiting.",
-    )
-    parser.add_argument(
-        "--allow-joint-order-mismatch",
-        action="store_true",
-        help="Do not fail if MuJoCo joint order differs. For diagnostics only.",
-    )
     return parser.parse_args()
 
 
@@ -380,60 +203,30 @@ def command_scale(cfg) -> np.ndarray:
     )
 
 
-def make_commands(args, cfg) -> np.ndarray:
+def make_commands(cfg) -> np.ndarray:
     commands = np.zeros(cfg.commands.num_commands, dtype=np.float32)
-    commands[0] = args.lin_vel_x
-    commands[1] = args.lin_vel_y
-    commands[2] = args.ang_vel_yaw
-    commands[3] = args.ee_radius
-    commands[4] = args.ee_pitch
-    commands[5] = args.ee_yaw
-    commands[6] = args.ee_roll_cmd
-    commands[7] = args.ee_pitch_cmd
-    commands[8] = args.ee_yaw_cmd
-    commands[9] = args.ee_force_x
-    commands[10] = args.ee_force_y
-    commands[11] = args.ee_force_z
-    commands[12] = args.base_force_x
-    commands[13] = args.base_force_y
-    commands[14] = args.base_force_z
+    commands[3:6] = np.array(cfg.goal_ee.ranges.init_pos_start, dtype=np.float32)
     return commands
 
 
-def base_command_limits(cfg) -> tuple[np.ndarray, np.ndarray]:
-    return (
-        np.array(
-            [
-                cfg.commands.ranges.lin_vel_x[0],
-                cfg.commands.ranges.lin_vel_y[0],
-                cfg.commands.ranges.ang_vel_yaw[0],
-            ],
-            dtype=np.float32,
-        ),
-        np.array(
-            [
-                cfg.commands.ranges.lin_vel_x[1],
-                cfg.commands.ranges.lin_vel_y[1],
-                cfg.commands.ranges.ang_vel_yaw[1],
-            ],
-            dtype=np.float32,
-        ),
-    )
-
-
 def clamp_base_command(command: np.ndarray, cfg) -> np.ndarray:
-    lower, upper = base_command_limits(cfg)
-    return np.clip(command.astype(np.float32), lower, upper)
-
-
-def slew_base_command(current: np.ndarray, target: np.ndarray, args, control_dt: float) -> np.ndarray:
-    rates = np.array(
-        [args.base_command_slew_lin, args.base_command_slew_lin, args.base_command_slew_yaw],
+    lower = np.array(
+        [
+            cfg.commands.ranges.lin_vel_x[0],
+            cfg.commands.ranges.lin_vel_y[0],
+            cfg.commands.ranges.ang_vel_yaw[0],
+        ],
         dtype=np.float32,
     )
-    max_delta = np.where(rates > 0.0, rates * float(control_dt), np.inf).astype(np.float32)
-    delta = np.clip(target.astype(np.float32) - current.astype(np.float32), -max_delta, max_delta)
-    return current.astype(np.float32) + delta
+    upper = np.array(
+        [
+            cfg.commands.ranges.lin_vel_x[1],
+            cfg.commands.ranges.lin_vel_y[1],
+            cfg.commands.ranges.ang_vel_yaw[1],
+        ],
+        dtype=np.float32,
+    )
+    return np.clip(command.astype(np.float32), lower, upper)
 
 
 def clamp_ee_command(command: np.ndarray, cfg) -> np.ndarray:
@@ -456,36 +249,30 @@ def clamp_ee_command(command: np.ndarray, cfg) -> np.ndarray:
     return np.clip(command.astype(np.float32), lower, upper)
 
 
-def slew_ee_command(current: np.ndarray, target: np.ndarray, args, control_dt: float) -> np.ndarray:
-    rates = np.array(
-        [args.ee_command_slew_radius, args.ee_command_slew_angle, args.ee_command_slew_angle],
-        dtype=np.float32,
-    )
-    max_delta = np.where(rates > 0.0, rates * float(control_dt), np.inf).astype(np.float32)
+def slew(current: np.ndarray, target: np.ndarray, rates: np.ndarray, control_dt: float) -> np.ndarray:
+    max_delta = rates.astype(np.float32) * float(control_dt)
     delta = np.clip(target.astype(np.float32) - current.astype(np.float32), -max_delta, max_delta)
     return current.astype(np.float32) + delta
 
 
-def base_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] | None:
+def base_command_event_from_key(key: int) -> tuple[str, str, np.ndarray] | None:
     delta_map = {
-        ord("w"): ("vx+", [args.key_lin_vel, 0.0, 0.0]),
-        ord("W"): ("vx+", [args.key_lin_vel, 0.0, 0.0]),
-        ord("s"): ("vx-", [-args.key_lin_vel, 0.0, 0.0]),
-        ord("S"): ("vx-", [-args.key_lin_vel, 0.0, 0.0]),
-        ord("a"): ("vy+", [0.0, args.key_lin_vel, 0.0]),
-        ord("A"): ("vy+", [0.0, args.key_lin_vel, 0.0]),
-        ord("d"): ("vy-", [0.0, -args.key_lin_vel, 0.0]),
-        ord("D"): ("vy-", [0.0, -args.key_lin_vel, 0.0]),
-        ord("q"): ("yaw+", [0.0, 0.0, args.key_yaw_vel]),
-        ord("Q"): ("yaw+", [0.0, 0.0, args.key_yaw_vel]),
-        ord("e"): ("yaw-", [0.0, 0.0, -args.key_yaw_vel]),
-        ord("E"): ("yaw-", [0.0, 0.0, -args.key_yaw_vel]),
+        ord("w"): ("vx+", [BASE_CMD_STEP, 0.0, 0.0]),
+        ord("W"): ("vx+", [BASE_CMD_STEP, 0.0, 0.0]),
+        ord("s"): ("vx-", [-BASE_CMD_STEP, 0.0, 0.0]),
+        ord("S"): ("vx-", [-BASE_CMD_STEP, 0.0, 0.0]),
+        ord("a"): ("vy+", [0.0, BASE_CMD_STEP, 0.0]),
+        ord("A"): ("vy+", [0.0, BASE_CMD_STEP, 0.0]),
+        ord("d"): ("vy-", [0.0, -BASE_CMD_STEP, 0.0]),
+        ord("D"): ("vy-", [0.0, -BASE_CMD_STEP, 0.0]),
+        ord("q"): ("yaw+", [0.0, 0.0, YAW_CMD_STEP]),
+        ord("Q"): ("yaw+", [0.0, 0.0, YAW_CMD_STEP]),
+        ord("e"): ("yaw-", [0.0, 0.0, -YAW_CMD_STEP]),
+        ord("E"): ("yaw-", [0.0, 0.0, -YAW_CMD_STEP]),
     }
     set_map = {
         ord("x"): ("stop", [0.0, 0.0, 0.0]),
         ord("X"): ("stop", [0.0, 0.0, 0.0]),
-        ord("c"): ("cli_default", [args.lin_vel_x, args.lin_vel_y, args.ang_vel_yaw]),
-        ord("C"): ("cli_default", [args.lin_vel_x, args.lin_vel_y, args.ang_vel_yaw]),
     }
     if key in delta_map:
         name, command = delta_map[key]
@@ -496,24 +283,24 @@ def base_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] |
     return None
 
 
-def ee_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] | None:
+def ee_command_event_from_key(key: int, cfg) -> tuple[str, str, np.ndarray] | None:
     delta_map = {
-        ord("i"): ("radius+", [args.key_ee_radius, 0.0, 0.0]),
-        ord("I"): ("radius+", [args.key_ee_radius, 0.0, 0.0]),
-        ord("k"): ("radius-", [-args.key_ee_radius, 0.0, 0.0]),
-        ord("K"): ("radius-", [-args.key_ee_radius, 0.0, 0.0]),
-        ord("u"): ("pitch+", [0.0, args.key_ee_angle, 0.0]),
-        ord("U"): ("pitch+", [0.0, args.key_ee_angle, 0.0]),
-        ord("o"): ("pitch-", [0.0, -args.key_ee_angle, 0.0]),
-        ord("O"): ("pitch-", [0.0, -args.key_ee_angle, 0.0]),
-        ord("j"): ("yaw+", [0.0, 0.0, args.key_ee_angle]),
-        ord("J"): ("yaw+", [0.0, 0.0, args.key_ee_angle]),
-        ord("l"): ("yaw-", [0.0, 0.0, -args.key_ee_angle]),
-        ord("L"): ("yaw-", [0.0, 0.0, -args.key_ee_angle]),
+        ord("i"): ("radius+", [EE_RADIUS_STEP, 0.0, 0.0]),
+        ord("I"): ("radius+", [EE_RADIUS_STEP, 0.0, 0.0]),
+        ord("k"): ("radius-", [-EE_RADIUS_STEP, 0.0, 0.0]),
+        ord("K"): ("radius-", [-EE_RADIUS_STEP, 0.0, 0.0]),
+        ord("u"): ("pitch+", [0.0, EE_ANGLE_STEP, 0.0]),
+        ord("U"): ("pitch+", [0.0, EE_ANGLE_STEP, 0.0]),
+        ord("o"): ("pitch-", [0.0, -EE_ANGLE_STEP, 0.0]),
+        ord("O"): ("pitch-", [0.0, -EE_ANGLE_STEP, 0.0]),
+        ord("j"): ("yaw+", [0.0, 0.0, EE_ANGLE_STEP]),
+        ord("J"): ("yaw+", [0.0, 0.0, EE_ANGLE_STEP]),
+        ord("l"): ("yaw-", [0.0, 0.0, -EE_ANGLE_STEP]),
+        ord("L"): ("yaw-", [0.0, 0.0, -EE_ANGLE_STEP]),
     }
     set_map = {
-        ord("m"): ("cli_start", [args.ee_radius, args.ee_pitch, args.ee_yaw]),
-        ord("M"): ("cli_start", [args.ee_radius, args.ee_pitch, args.ee_yaw]),
+        ord("m"): ("home", cfg.goal_ee.ranges.init_pos_start),
+        ord("M"): ("home", cfg.goal_ee.ranges.init_pos_start),
     }
     if key in delta_map:
         name, command = delta_map[key]
@@ -524,18 +311,16 @@ def ee_command_event_from_key(key: int, args) -> tuple[str, str, np.ndarray] | N
     return None
 
 
-def force_command_event_from_key(key: int, args) -> tuple[str, np.ndarray] | None:
-    magnitude_base = float(args.key_base_force)
-    magnitude_ee = float(args.key_ee_force)
+def force_command_event_from_key(key: int, base_force: float, ee_force: float) -> tuple[str, np.ndarray] | None:
     force_map = {
-        GLFW_KEY_UP: ("base_x+", [0.0, 0.0, 0.0, magnitude_base, 0.0, 0.0]),
-        GLFW_KEY_DOWN: ("base_x-", [0.0, 0.0, 0.0, -magnitude_base, 0.0, 0.0]),
-        GLFW_KEY_LEFT: ("base_y+", [0.0, 0.0, 0.0, 0.0, magnitude_base, 0.0]),
-        GLFW_KEY_RIGHT: ("base_y-", [0.0, 0.0, 0.0, 0.0, -magnitude_base, 0.0]),
-        ord("f"): ("ee_x+", [magnitude_ee, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        ord("F"): ("ee_x+", [magnitude_ee, 0.0, 0.0, 0.0, 0.0, 0.0]),
-        ord("v"): ("ee_z-", [0.0, 0.0, -magnitude_ee, 0.0, 0.0, 0.0]),
-        ord("V"): ("ee_z-", [0.0, 0.0, -magnitude_ee, 0.0, 0.0, 0.0]),
+        GLFW_KEY_UP: ("base_x+", [0.0, 0.0, 0.0, base_force, 0.0, 0.0]),
+        GLFW_KEY_DOWN: ("base_x-", [0.0, 0.0, 0.0, -base_force, 0.0, 0.0]),
+        GLFW_KEY_LEFT: ("base_y+", [0.0, 0.0, 0.0, 0.0, base_force, 0.0]),
+        GLFW_KEY_RIGHT: ("base_y-", [0.0, 0.0, 0.0, 0.0, -base_force, 0.0]),
+        ord("f"): ("ee_x+", [ee_force, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ord("F"): ("ee_x+", [ee_force, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ord("v"): ("ee_z-", [0.0, 0.0, -ee_force, 0.0, 0.0, 0.0]),
+        ord("V"): ("ee_z-", [0.0, 0.0, -ee_force, 0.0, 0.0, 0.0]),
     }
     if key not in force_map:
         return None
@@ -546,155 +331,38 @@ def force_command_event_from_key(key: int, args) -> tuple[str, np.ndarray] | Non
 class ForcePulseController:
     def __init__(self, duration_s: float):
         self.duration_s = max(0.0, float(duration_s))
-        self.ee_force = np.zeros(3, dtype=np.float32)
-        self.base_force = np.zeros(3, dtype=np.float32)
-        self.ee_end_s = 0.0
-        self.base_end_s = 0.0
+        self.active: dict[str, tuple[float, np.ndarray]] = {}
 
-    def trigger(self, force: np.ndarray, elapsed_s: float):
-        force = force.astype(np.float32)
-        end_s = float(elapsed_s) + self.duration_s
-        if np.any(force[:3]):
-            self.ee_force[:] = force[:3]
-            self.ee_end_s = end_s
-        if np.any(force[3:]):
-            self.base_force[:] = force[3:]
-            self.base_end_s = end_s
+    def trigger(self, name: str, force: np.ndarray, elapsed_s: float):
+        self.active[name] = (float(elapsed_s) + self.duration_s, force.astype(np.float32))
 
     def current(self, elapsed_s: float) -> np.ndarray:
         force = np.zeros(6, dtype=np.float32)
-        if float(elapsed_s) < self.ee_end_s:
-            force[:3] = self.ee_force
-        if float(elapsed_s) < self.base_end_s:
-            force[3:] = self.base_force
+        expired = []
+        for name, (end_s, active_force) in self.active.items():
+            if float(elapsed_s) < end_s:
+                force += active_force
+            else:
+                expired.append(name)
+        for name in expired:
+            del self.active[name]
         return force
 
 
-def print_keyboard_help(args):
-    if args.base_command_keys:
-        print(
-            "base_command_keys: "
-            f"W/S vx +=/-={args.key_lin_vel:.3f}, "
-            f"A/D vy +=/-={args.key_lin_vel:.3f}, "
-            f"Q/E yaw +=/-={args.key_yaw_vel:.3f}, "
-            f"X target zero, C target CLI default, "
-            f"slew lin={args.base_command_slew_lin:.3f}/s yaw={args.base_command_slew_yaw:.3f}/s"
-        )
-    if args.ee_command_keys:
-        print(
-            "ee_command_keys: "
-            f"I/K radius +=/-={args.key_ee_radius:.3f}, "
-            f"U/O pitch +=/-={args.key_ee_angle:.3f}, "
-            f"J/L yaw +=/-={args.key_ee_angle:.3f}, "
-            "M target CLI start, "
-            f"slew radius={args.ee_command_slew_radius:.3f}/s angle={args.ee_command_slew_angle:.3f}/s"
-        )
-    if args.force_command_keys:
-        print(
-            "force_command_keys: "
-            f"ArrowUp/Down base Fx +=/-{args.key_base_force:.1f}N, "
-            f"ArrowLeft/Right base Fy +=/-{args.key_base_force:.1f}N, "
-            f"F EE Fx +{args.key_ee_force:.1f}N, "
-            f"V EE Fz -{args.key_ee_force:.1f}N, "
-            f"duration={args.key_force_duration:.2f}s"
-        )
-    if args.base_command_keys or args.ee_command_keys or args.force_command_keys:
-        print("  h: print this help")
-
-
-def update_ee_command(commands: np.ndarray, args, elapsed_s: float):
-    start = np.array([args.ee_radius, args.ee_pitch, args.ee_yaw], dtype=np.float32)
-    if args.hold_ee_start:
-        commands[3:6] = start
-        return
-    target = np.array([args.ee_target_radius, args.ee_target_pitch, args.ee_target_yaw], dtype=np.float32)
-    if args.ee_traj_time <= 0.0:
-        commands[3:6] = target
-    else:
-        blend = float(np.clip(elapsed_s / args.ee_traj_time, 0.0, 1.0))
-        commands[3:6] = (1.0 - blend) * start + blend * target
-
-
-def force_schedule_scale(elapsed_s: float, args) -> float:
-    start_time = max(0.0, float(args.force_start_time))
-    ramp_time = max(0.0, float(args.force_ramp_time))
-    duration = float(args.force_duration)
-    if elapsed_s < start_time:
-        return 0.0
-    if duration >= 0.0 and elapsed_s > start_time + duration:
-        return 0.0
-
-    scale = 1.0
-    if ramp_time > 0.0:
-        scale = min(scale, (elapsed_s - start_time) / ramp_time)
-        if duration >= 0.0:
-            scale = min(scale, (start_time + duration - elapsed_s) / ramp_time)
-    return float(np.clip(scale, 0.0, 1.0))
-
-
-def model_is_urdf(path: Path) -> bool:
-    return path.suffix.lower() == ".urdf"
-
-
-def sanitize_urdf_for_mujoco(src: Path, dst: Path) -> list[str]:
-    tree = ET.parse(src)
-    root = tree.getroot()
-    patched = []
-    for link in root.findall("link"):
-        inertial = link.find("inertial")
-        if inertial is None:
-            continue
-        mass_el = inertial.find("mass")
-        inertia_el = inertial.find("inertia")
-        if mass_el is None or inertia_el is None:
-            continue
-
-        mass = float(mass_el.attrib.get("value", "0"))
-        inertia = np.array(
-            [
-                [
-                    float(inertia_el.attrib.get("ixx", "0")),
-                    float(inertia_el.attrib.get("ixy", "0")),
-                    float(inertia_el.attrib.get("ixz", "0")),
-                ],
-                [
-                    float(inertia_el.attrib.get("ixy", "0")),
-                    float(inertia_el.attrib.get("iyy", "0")),
-                    float(inertia_el.attrib.get("iyz", "0")),
-                ],
-                [
-                    float(inertia_el.attrib.get("ixz", "0")),
-                    float(inertia_el.attrib.get("iyz", "0")),
-                    float(inertia_el.attrib.get("izz", "0")),
-                ],
-            ],
-            dtype=np.float64,
-        )
-        eig_min = float(np.linalg.eigvalsh(inertia).min())
-        if mass < 1e-6 or eig_min <= 1e-12:
-            mass_el.set("value", "0.001")
-            inertia_el.set("ixx", "1e-6")
-            inertia_el.set("ixy", "0")
-            inertia_el.set("ixz", "0")
-            inertia_el.set("iyy", "1e-6")
-            inertia_el.set("iyz", "0")
-            inertia_el.set("izz", "1e-6")
-            patched.append(link.attrib.get("name", "<unnamed>"))
-
-    tree.write(dst, encoding="utf-8", xml_declaration=True)
-    return patched
-
-
-def iter_body_geoms(body):
-    geom = body.first_geom()
-    while geom is not None:
-        yield geom
-        geom = body.next_geom(geom)
-
-    child = body.first_body()
-    while child is not None:
-        yield from iter_body_geoms(child)
-        child = body.next_body(child)
+def print_keyboard_help(base_force: float, ee_force: float):
+    print(
+        "base keys: W/S vx, A/D vy, Q/E yaw, X stop "
+        f"(step lin={BASE_CMD_STEP:.2f}, yaw={YAW_CMD_STEP:.2f})"
+    )
+    print(
+        "ee keys: I/K radius, U/O pitch, J/L yaw, M home "
+        f"(step radius={EE_RADIUS_STEP:.2f}, angle={EE_ANGLE_STEP:.2f})"
+    )
+    print(
+        "force keys: ArrowUp/Down base Fx, ArrowLeft/Right base Fy, F EE Fx, V EE Fz- "
+        f"(base={base_force:.1f}N, ee={ee_force:.1f}N, duration={KEY_FORCE_DURATION:.2f}s)"
+    )
+    print("  h: print this help")
 
 
 def worldbody_geom(spec, name: str):
@@ -706,91 +374,50 @@ def worldbody_geom(spec, name: str):
     return None
 
 
-def add_floor(spec, cfg, floor_size: float, floor_friction: float | None):
+def add_floor(spec, cfg):
     floor = worldbody_geom(spec, "floor")
     if floor is None:
         floor = spec.worldbody.add_geom()
         floor.name = "floor"
     floor.type = mujoco.mjtGeom.mjGEOM_PLANE
-    floor.size = [float(floor_size), float(floor_size), 0.05]
+    floor.size = [50.0, 50.0, 0.05]
     floor.rgba = [0.35, 0.38, 0.42, 1.0]
-    floor.friction = [
-        float(cfg.terrain.static_friction if floor_friction is None else floor_friction),
-        0.005,
-        0.0001,
-    ]
+    floor.friction = [float(cfg.terrain.static_friction), 0.005, 0.0001]
     floor.contype = 2
     floor.conaffinity = 1
 
 
-def disable_self_collisions(spec):
-    for geom in iter_body_geoms(spec.worldbody):
-        name = geom.name or ""
-        if name == "floor":
-            continue
-        if geom.contype == 0 and geom.conaffinity == 0:
-            continue
-        geom.contype = 1
-        geom.conaffinity = 2
-
-
-def apply_contact_params(model, cfg, floor_friction: float | None, contact_margin: float):
-    friction = float(cfg.terrain.static_friction if floor_friction is None else floor_friction)
+def apply_contact_params(model, cfg):
     for geom_id in range(model.ngeom):
-        model.geom_friction[geom_id] = [friction, 0.005, 0.0001]
-        model.geom_margin[geom_id] = float(contact_margin)
+        model.geom_friction[geom_id] = [float(cfg.terrain.static_friction), 0.005, 0.0001]
+        model.geom_margin[geom_id] = float(cfg.sim.physx.contact_offset)
         model.geom_gap[geom_id] = 0.0
         model.geom_condim[geom_id] = 3
         model.geom_solref[geom_id] = [0.02, 1.0]
         model.geom_solimp[geom_id] = [0.9, 0.95, 0.001, 0.5, 2.0]
 
 
-def build_model(model_path: Path, cfg, args) -> tuple[mujoco.MjModel, list[str]]:
-    patched_links: list[str] = []
-    with tempfile.TemporaryDirectory(prefix="go2arm_strict_") as tmpdir:
-        load_path = model_path
-        if model_is_urdf(model_path):
-            load_path = Path(tmpdir) / "go2arm_sanitized.urdf"
-            patched_links = sanitize_urdf_for_mujoco(model_path, load_path)
+def build_model(model_path: Path, cfg) -> mujoco.MjModel:
+    if model_path.suffix.lower() != ".xml":
+        raise ValueError(f"Clean sim2sim expects an MJCF XML model, got {model_path}")
 
-        spec = mujoco.MjSpec()
-        spec.from_file(str(load_path))
-
-        if model_is_urdf(model_path):
-            root_body = spec.worldbody.first_body()
-            if root_body is None:
-                raise RuntimeError("URDF import produced no robot body.")
-            freejoint = root_body.add_freejoint()
-            freejoint.name = "floating_base"
-
-        if not args.no_floor:
-            add_floor(spec, cfg, args.floor_size, args.floor_friction)
-        if args.enable_self_collisions:
-            args.self_collision_mode = "selective"
-        if args.self_collision_mode == "disabled":
-            disable_self_collisions(spec)
-
-        model = spec.compile()
-
-    model.opt.timestep = float(cfg.sim.dt * 0.5 if args.physics_dt is None else args.physics_dt)
+    spec = mujoco.MjSpec()
+    spec.from_file(str(model_path))
+    add_floor(spec, cfg)
+    model = spec.compile()
+    model.opt.timestep = float(cfg.sim.dt * 0.5)
     model.opt.gravity[:] = np.asarray(cfg.sim.gravity, dtype=np.float64)
-    integrators = {
-        "euler": mujoco.mjtIntegrator.mjINT_EULER,
-        "implicitfast": mujoco.mjtIntegrator.mjINT_IMPLICITFAST,
-        "implicit": mujoco.mjtIntegrator.mjINT_IMPLICIT,
-        "rk4": mujoco.mjtIntegrator.mjINT_RK4,
-    }
-    model.opt.integrator = integrators[args.integrator]
-    apply_contact_params(model, cfg, args.floor_friction, args.contact_margin)
-    return model, patched_links
+    model.opt.integrator = mujoco.mjtIntegrator.mjINT_EULER
+    apply_contact_params(model, cfg)
+    return model
 
 
 def movable_joint_names(model) -> list[str]:
     names = []
-    for joint_id in range(model.njnt):
-        if model.jnt_type[joint_id] == mujoco.mjtJoint.mjJNT_FREE:
+    for joint_id_ in range(model.njnt):
+        if model.jnt_type[joint_id_] == mujoco.mjtJoint.mjJNT_FREE:
             continue
-        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, joint_id)
+        name = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_JOINT, joint_id_)
         if name:
             names.append(name)
     return names
@@ -826,59 +453,11 @@ def freejoint_dof_addr(model) -> int:
     raise RuntimeError("Model has no freejoint qvel.")
 
 
-def parse_file_effort_limits(path: Path) -> dict[str, float]:
-    root = ET.parse(path).getroot()
-    efforts: dict[str, float] = {}
-    if root.tag == "robot":
-        for joint in root.findall("joint"):
-            name = joint.attrib.get("name")
-            limit = joint.find("limit")
-            if name and limit is not None and "effort" in limit.attrib:
-                efforts[name] = float(limit.attrib["effort"])
-    elif root.tag == "mujoco":
-        for actuator in root.findall("./actuator/*"):
-            joint_name = actuator.attrib.get("joint")
-            force_range = actuator.attrib.get("forcerange") or actuator.attrib.get("ctrlrange")
-            if joint_name and force_range:
-                lo, hi = [float(value) for value in force_range.split()]
-                efforts[joint_name] = max(abs(lo), abs(hi))
-    return efforts
-
-
-def training_torque_limits(joint_names: list[str]) -> np.ndarray:
-    efforts = parse_file_effort_limits(DEFAULT_URDF_MODEL)
-    missing = [name for name in joint_names if name not in efforts]
-    if missing:
-        raise KeyError(f"Missing training URDF effort limits for {missing}")
-    return np.array([efforts[name] for name in joint_names], dtype=np.float32)
-
-
 def make_default_dof_pos(joint_names: list[str], cfg) -> np.ndarray:
     missing = [name for name in joint_names if name not in cfg.init_state.default_joint_angles]
     if missing:
         raise KeyError(f"Missing default joint angles for {missing}")
     return np.array([cfg.init_state.default_joint_angles[name] for name in joint_names], dtype=np.float32)
-
-
-def make_pd_gains(joint_names: list[str], cfg, kp_scale: float, kd_scale: float) -> tuple[np.ndarray, np.ndarray]:
-    p_gains = np.zeros(len(joint_names), dtype=np.float32)
-    d_gains = np.zeros(len(joint_names), dtype=np.float32)
-    for i, name in enumerate(joint_names):
-        matched = False
-        for key, kp in cfg.control.stiffness.items():
-            if key in name:
-                p_gains[i] = float(kp) * kp_scale
-                d_gains[i] = float(cfg.control.damping[key]) * kd_scale
-                matched = True
-                break
-        if not matched:
-            raise KeyError(f"No PD gains matched joint {name}")
-    return p_gains, d_gains
-
-
-def disable_mjcf_actuators(model):
-    model.actuator_gainprm[:] = 0.0
-    model.actuator_biasprm[:] = 0.0
 
 
 def actuator_ids_for_joints(model, joint_ids: list[int], joint_names: list[str]) -> np.ndarray:
@@ -907,30 +486,6 @@ def actuator_force_limits(model, actuator_ids: np.ndarray) -> np.ndarray:
     return np.array(limits, dtype=np.float32)
 
 
-def configure_training_position_actuators(
-    model,
-    actuator_ids: np.ndarray,
-    p_gains: np.ndarray,
-    d_gains: np.ndarray,
-    torque_limits: np.ndarray,
-):
-    for actuator_id, kp, kd, limit in zip(actuator_ids, p_gains, d_gains, torque_limits):
-        actuator_id = int(actuator_id)
-        model.actuator_gainprm[actuator_id, :] = 0.0
-        model.actuator_biasprm[actuator_id, :] = 0.0
-        model.actuator_gainprm[actuator_id, 0] = float(kp)
-        model.actuator_biasprm[actuator_id, 1] = -float(kp)
-        model.actuator_biasprm[actuator_id, 2] = -float(kd)
-        model.actuator_forcelimited[actuator_id] = 1
-        model.actuator_forcerange[actuator_id] = [-float(limit), float(limit)]
-
-
-def zero_passive_dynamics(model, dof_addr: np.ndarray):
-    model.dof_armature[dof_addr] = 0.0
-    model.dof_damping[dof_addr] = 0.0
-    model.dof_frictionloss[dof_addr] = 0.0
-
-
 def quat_wxyz_to_euler_xyz(q: np.ndarray) -> np.ndarray:
     w, x, y, z = [float(value) for value in q]
     roll = np.arctan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
@@ -952,10 +507,6 @@ def base_velocities_in_base_frame(model, data, base_body_id: int) -> tuple[np.nd
     world_lin_vel = data.qvel[free_dof : free_dof + 3]
     world_from_base = data.xmat[base_body_id].reshape(3, 3)
     base_from_world = world_from_base.T
-    # MuJoCo freejoint qvel stores translational velocity in world frame, but
-    # rotational velocity is already expressed in the body/freejoint frame.
-    # Rotating qvel[3:6] again makes the actor observation depend on absolute
-    # heading and causes failures after large yaw turns.
     base_ang_vel = data.qvel[free_dof + 3 : free_dof + 6]
     return (
         (base_from_world @ world_lin_vel).astype(np.float32),
@@ -977,8 +528,7 @@ def build_single_obs(
     commands_scale: np.ndarray,
 ) -> np.ndarray:
     scales = cfg.normalization.obs_scales
-    base_quat = data.xquat[base_body_id].copy()
-    base_rpy = quat_wxyz_to_euler_xyz(base_quat)
+    base_rpy = quat_wxyz_to_euler_xyz(data.xquat[base_body_id].copy())
     _, base_ang_vel = base_velocities_in_base_frame(model, data, base_body_id)
     dof_pos = data.qpos[qpos_addr].astype(np.float32)
     dof_vel = data.qvel[dof_addr].astype(np.float32)
@@ -1007,28 +557,6 @@ def walking_command(commands: np.ndarray, cfg) -> bool:
         or abs(float(commands[1])) > cfg.commands.lin_vel_y_clip
         or abs(float(commands[2])) > cfg.commands.ang_vel_yaw_clip
     )
-
-
-def apply_pd(
-    data,
-    qpos_addr: np.ndarray,
-    dof_addr: np.ndarray,
-    p_gains: np.ndarray,
-    d_gains: np.ndarray,
-    default_dof_pos: np.ndarray,
-    torque_limits: np.ndarray,
-    actions: np.ndarray,
-    cfg,
-) -> np.ndarray:
-    dof_pos = data.qpos[qpos_addr].astype(np.float32)
-    dof_vel = data.qvel[dof_addr].astype(np.float32)
-    targets = default_dof_pos + actions * cfg.control.action_scale
-    torques = p_gains * (targets - dof_pos) - d_gains * dof_vel
-    torques = np.clip(torques, -torque_limits, torque_limits)
-    data.qfrc_applied[:] = 0.0
-    for torque, addr in zip(torques, dof_addr):
-        data.qfrc_applied[addr] = torque
-    return torques
 
 
 def action_to_position_targets(default_dof_pos: np.ndarray, actions: np.ndarray, cfg) -> np.ndarray:
@@ -1109,17 +637,16 @@ def support_margin_xy(model, data) -> float:
     return float(margins.min())
 
 
-def reset_state(model, data, qpos_addr: np.ndarray, default_dof_pos: np.ndarray, args) -> dict[str, object]:
+def reset_state(model, data, qpos_addr: np.ndarray, default_dof_pos: np.ndarray, cfg) -> dict[str, object]:
     free_qpos = freejoint_qpos_addr(model)
     data.qpos[:] = 0.0
     data.qvel[:] = 0.0
-    data.qpos[free_qpos : free_qpos + 3] = [0.0, 0.0, float(args.base_height)]
+    data.qpos[free_qpos : free_qpos + 3] = [0.0, 0.0, float(cfg.init_state.pos[2])]
     data.qpos[free_qpos + 3 : free_qpos + 7] = [1.0, 0.0, 0.0, 0.0]
     data.qpos[qpos_addr] = default_dof_pos
     mujoco.mj_forward(model, data)
-    if args.reset_height == "auto":
-        data.qpos[free_qpos + 2] += -float(foot_bottoms(model, data).min())
-        mujoco.mj_forward(model, data)
+    data.qpos[free_qpos + 2] += -float(foot_bottoms(model, data).min())
+    mujoco.mj_forward(model, data)
     return {
         "base_z": float(data.qpos[free_qpos + 2]),
         "foot_bottoms": foot_bottoms(model, data).copy(),
@@ -1128,19 +655,8 @@ def reset_state(model, data, qpos_addr: np.ndarray, default_dof_pos: np.ndarray,
     }
 
 
-def contact_summary(model, data, max_pairs: int = 10) -> str:
-    pairs = []
-    for contact_id in range(min(data.ncon, max_pairs)):
-        contact = data.contact[contact_id]
-        g1 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, int(contact.geom1)) or str(int(contact.geom1))
-        g2 = mujoco.mj_id2name(model, mujoco.mjtObj.mjOBJ_GEOM, int(contact.geom2)) or str(int(contact.geom2))
-        pairs.append(f"{g1}:{g2}:{contact.dist:+.4f}")
-    return "[" + ", ".join(pairs) + "]"
-
-
-def make_policy(cfg, train_cfg, checkpoint: Path, device: torch.device, verbose: bool):
-    redirect = contextlib.nullcontext() if verbose else contextlib.redirect_stdout(io.StringIO())
-    with redirect:
+def make_policy(cfg, train_cfg, checkpoint: Path, device: torch.device):
+    with contextlib.redirect_stdout(io.StringIO()):
         actor_critic = ActorCritic(
             cfg.env.num_observations,
             cfg.env.num_privileged_obs,
@@ -1163,47 +679,32 @@ def print_startup(
     cfg,
     checkpoint: Path,
     model,
-    patched_links,
     joint_names,
-    torque_limits,
+    actuator_limits,
     reset_info,
     base_name: str,
     ee_target_name: str,
-    force_command_target: np.ndarray,
+    base_force: float,
+    ee_force: float,
 ):
     control_dt = cfg.sim.dt * cfg.control.decimation
-    print(f"script: strict go2arm MuJoCo sim2sim")
+    print("script: clean go2arm MuJoCo sim2sim")
     print(f"checkpoint: {checkpoint}")
     print(f"model: {args.model}")
-    print(f"patched_urdf_inertials: {patched_links}")
     print(f"base_body: {base_name}")
     print(f"ee_force_target: {ee_target_name}")
     print(f"joints({len(joint_names)}): {joint_names}")
-    print(f"torque_limits: {torque_limits.tolist()}")
+    print(f"actuator_force_limits: {actuator_limits.tolist()}")
     print(
         f"timing: cfg_sim_dt={cfg.sim.dt}, physics_dt={model.opt.timestep}, "
         f"control_dt={control_dt}, substeps={int(round(control_dt / model.opt.timestep))}"
     )
     print(
-        f"model_options: control_mode={args.control_mode}, integrator={args.integrator}, "
-            f"self_collisions={args.self_collision_mode}, "
-        f"floor={'disabled' if args.no_floor else 'enabled'}, contact_margin={args.contact_margin}, "
-        f"actuators={'mjcf-position:' + args.actuator_profile if args.control_mode == 'mjcf-position' else ('kept' if args.keep_mjcf_actuators else 'disabled')}, "
-        f"passive={'zeroed' if args.zero_passive_dynamics else 'kept'}"
+        "fixed_options: "
+        f"control=mjcf-position, actuators=xml, passive=kept, self_collisions=xml, "
+        f"floor=enabled, contact_margin={cfg.sim.physx.contact_offset}"
     )
-    print(
-        f"policy_options: zero_actions={args.zero_actions}, action_filter={args.action_filter}, "
-        f"action_clip={args.action_clip}, kp_scale={args.kp_scale}, kd_scale={args.kd_scale}, "
-        f"ee_command_keys={args.ee_command_keys}, hold_ee_start={args.hold_ee_start}, "
-        f"initial_ee_traj={args.initial_ee_traj}, "
-        f"base_command_keys={args.base_command_keys}, force_command_keys={args.force_command_keys}"
-    )
-    print(
-        f"force_commands_target: ee={force_command_target[:3].tolist()}, "
-        f"base={force_command_target[3:].tolist()}, "
-        f"apply={args.apply_command_forces}, start={args.force_start_time:.3f}s, "
-        f"duration={args.force_duration:.3f}s, ramp={args.force_ramp_time:.3f}s"
-    )
+    print(f"keyboard: base_force={base_force:.1f}N, ee_force={ee_force:.1f}N, force_duration={KEY_FORCE_DURATION:.2f}s")
     print(
         "reset: "
         f"base_z={reset_info['base_z']:.4f}, "
@@ -1216,12 +717,6 @@ def print_startup(
 def run(args):
     cfg = Go2ArmPosForceRoughCfg()
     train_cfg = Go2ArmPosForceRoughCfgPPO()
-    if args.hold_ee_start and args.initial_ee_traj:
-        raise ValueError("--hold-ee-start and --initial-ee-traj are mutually exclusive.")
-    if args.ee_command_keys and not args.initial_ee_traj:
-        args.hold_ee_start = True
-    if args.force_command_keys:
-        args.apply_command_forces = True
     if cfg.env.num_single_obs != 76 or cfg.env.num_actions != NUM_CONTROLLED:
         raise RuntimeError(
             f"Unexpected cfg dims: num_single_obs={cfg.env.num_single_obs}, num_actions={cfg.env.num_actions}"
@@ -1230,68 +725,47 @@ def run(args):
     checkpoint = args.checkpoint or latest_checkpoint(args.load_run, args.checkpoint_iter)
     checkpoint = checkpoint.resolve()
 
-    model, patched_links = build_model(args.model.resolve(), cfg, args)
+    model = build_model(args.model.resolve(), cfg)
     joint_names = movable_joint_names(model)
     if joint_names[:NUM_CONTROLLED] != CONTROLLED_JOINTS:
-        message = f"MuJoCo joint order mismatch. got={joint_names[:NUM_CONTROLLED]} expected={CONTROLLED_JOINTS}"
-        if args.allow_joint_order_mismatch:
-            print("WARNING: " + message)
-        else:
-            raise RuntimeError(message)
+        raise RuntimeError(f"MuJoCo joint order mismatch. got={joint_names[:NUM_CONTROLLED]} expected={CONTROLLED_JOINTS}")
 
     joint_names = joint_names[:NUM_CONTROLLED]
     joint_ids = [joint_id(model, name) for name in joint_names]
     qpos_addr = np.array([model.jnt_qposadr[jid] for jid in joint_ids], dtype=np.int32)
     dof_addr = np.array([model.jnt_dofadr[jid] for jid in joint_ids], dtype=np.int32)
     actuator_ids = actuator_ids_for_joints(model, joint_ids, joint_names)
-
     default_dof_pos = make_default_dof_pos(joint_names, cfg)
-    p_gains, d_gains = make_pd_gains(joint_names, cfg, args.kp_scale, args.kd_scale)
-    training_limits = training_torque_limits(joint_names)
-    if args.control_mode == "mjcf-position" and args.actuator_profile == "training":
-        configure_training_position_actuators(model, actuator_ids, p_gains, d_gains, training_limits)
-    torque_limits = (
-        actuator_force_limits(model, actuator_ids)
-        if args.control_mode == "mjcf-position"
-        else training_limits
-    )
-    if args.control_mode == "training-pd" and not args.keep_mjcf_actuators:
-        disable_mjcf_actuators(model)
-    if args.zero_passive_dynamics:
-        zero_passive_dynamics(model, dof_addr)
+    actuator_limits = actuator_force_limits(model, actuator_ids)
 
     data = mujoco.MjData(model)
-    reset_info = reset_state(model, data, qpos_addr, default_dof_pos, args)
+    reset_info = reset_state(model, data, qpos_addr, default_dof_pos, cfg)
     base_body_id, base_name = body_id(model, ["base", "base_link", "trunk"])
     ee_body_id, ee_site_id, ee_target_name = ee_force_target(model)
 
-    commands = make_commands(args, cfg)
+    commands = make_commands(cfg)
     commands_scale = command_scale(cfg)
     if commands.shape[0] != cfg.commands.num_commands or commands_scale.shape[0] != cfg.commands.num_commands:
         raise RuntimeError("Command vector shape mismatch.")
-    force_command_target = commands[9:15].copy()
-    force_pulse_controller = ForcePulseController(args.key_force_duration)
-    current_force_state = {
-        "schedule_scale": force_schedule_scale(0.0, args),
-        "keyboard": np.zeros(6, dtype=np.float32),
-    }
-    commands[9:15] = current_force_state["schedule_scale"] * force_command_target
+
     base_command_target = clamp_base_command(commands[:3].copy(), cfg)
-    commands[:3] = base_command_target
     ee_command_target = clamp_ee_command(commands[3:6].copy(), cfg)
+    base_force_magnitude = abs(float(cfg.commands.max_push_force_xyz_base_cmd[1]))
+    ee_force_magnitude = abs(float(cfg.commands.max_push_force_xyz_gripper_cmd[1]))
+    force_pulse_controller = ForcePulseController(KEY_FORCE_DURATION)
+    current_force = np.zeros(6, dtype=np.float32)
+
     pending_base_events = deque()
     pending_ee_events = deque()
     pending_force_events = deque()
-    ee_keyboard_takeover = {"value": False}
 
     device = torch.device(args.device)
-    policy = None if args.zero_actions else make_policy(cfg, train_cfg, checkpoint, device, args.verbose_policy)
+    policy = make_policy(cfg, train_cfg, checkpoint, device)
     obs_history = deque(
         [np.zeros(cfg.env.num_single_obs, dtype=np.float32) for _ in range(cfg.env.frame_stack)],
         maxlen=cfg.env.frame_stack,
     )
     last_actions = np.zeros(cfg.env.num_actions, dtype=np.float32)
-    filtered_actions = np.zeros(cfg.env.num_actions, dtype=np.float32)
     gait_phase = 0.0
 
     control_dt = float(cfg.sim.dt * cfg.control.decimation)
@@ -1306,59 +780,40 @@ def run(args):
         cfg,
         checkpoint,
         model,
-        patched_links,
         joint_names,
-        torque_limits,
+        actuator_limits,
         reset_info,
         base_name,
         ee_target_name,
-        force_command_target,
+        base_force_magnitude,
+        ee_force_magnitude,
     )
-    print_keyboard_help(args)
-    if (args.ee_command_keys or args.base_command_keys or args.force_command_keys) and not args.viewer:
-        print("WARNING: keyboard control flags need --viewer to receive keyboard input.")
+    print_keyboard_help(base_force_magnitude, ee_force_magnitude)
 
     viewer_ctx = None
     if args.viewer:
         mujoco_viewer = __import__("mujoco.viewer").viewer
 
         def key_callback(key: int):
-            if args.force_command_keys:
-                force_event = force_command_event_from_key(key, args)
-                if force_event is not None:
-                    pending_force_events.append(force_event)
-                    return
-            if args.ee_command_keys:
-                ee_event = ee_command_event_from_key(key, args)
-                if ee_event is not None:
-                    pending_ee_events.append(ee_event)
-                    return
-            if args.base_command_keys:
-                base_event = base_command_event_from_key(key, args)
-                if base_event is not None:
-                    pending_base_events.append(base_event)
-                    return
+            force_event = force_command_event_from_key(key, base_force_magnitude, ee_force_magnitude)
+            if force_event is not None:
+                pending_force_events.append(force_event)
+                return
+            ee_event = ee_command_event_from_key(key, cfg)
+            if ee_event is not None:
+                pending_ee_events.append(ee_event)
+                return
+            base_event = base_command_event_from_key(key)
+            if base_event is not None:
+                pending_base_events.append(base_event)
+                return
             if key in (ord("h"), ord("H")):
-                print_keyboard_help(args)
+                print_keyboard_help(base_force_magnitude, ee_force_magnitude)
 
-        viewer_ctx = mujoco_viewer.launch_passive(
-            model,
-            data,
-            key_callback=key_callback
-            if (args.ee_command_keys or args.base_command_keys or args.force_command_keys)
-            else None,
-        )
+        viewer_ctx = mujoco_viewer.launch_passive(model, data, key_callback=key_callback)
 
-    def update_force_commands(elapsed_s: float):
-        current_force_state["schedule_scale"] = force_schedule_scale(elapsed_s, args)
-        current_force_state["keyboard"] = force_pulse_controller.current(elapsed_s)
-        commands[9:15] = (
-            current_force_state["schedule_scale"] * force_command_target
-            + current_force_state["keyboard"]
-        )
-
-    def append_obs(step_idx: int):
-        elapsed_s = step_idx * control_dt
+    def update_keyboard_commands(elapsed_s: float):
+        nonlocal current_force
         while pending_base_events:
             event_name, event_mode, event_value = pending_base_events.popleft()
             if event_mode == "delta":
@@ -1374,11 +829,9 @@ def run(args):
                 f"vy={base_command_target[1]:+.3f}, "
                 f"yaw={base_command_target[2]:+.3f})"
             )
-        if args.base_command_keys:
-            commands[:3] = slew_base_command(commands[:3], base_command_target, args, control_dt)
+
         while pending_ee_events:
             event_name, event_mode, event_value = pending_ee_events.popleft()
-            ee_keyboard_takeover["value"] = True
             if event_mode == "delta":
                 ee_command_target[:] = clamp_ee_command(ee_command_target + event_value, cfg)
             elif event_mode == "set":
@@ -1392,25 +845,36 @@ def run(args):
                 f"pitch={ee_command_target[1]:+.3f}, "
                 f"yaw={ee_command_target[2]:+.3f})"
             )
-        if args.ee_command_keys:
-            if args.initial_ee_traj and not ee_keyboard_takeover["value"]:
-                update_ee_command(commands, args, elapsed_s)
-                ee_command_target[:] = clamp_ee_command(commands[3:6].copy(), cfg)
-            else:
-                commands[3:6] = slew_ee_command(commands[3:6], ee_command_target, args, control_dt)
-        else:
-            update_ee_command(commands, args, elapsed_s)
+
         while pending_force_events:
             event_name, event_force = pending_force_events.popleft()
-            force_pulse_controller.trigger(event_force, elapsed_s)
+            force_pulse_controller.trigger(event_name, event_force, elapsed_s)
             print(
                 "force_pulse: "
                 f"{event_name} "
                 f"ee={np.round(event_force[:3], 3).tolist()} "
                 f"base={np.round(event_force[3:], 3).tolist()} "
-                f"duration={args.key_force_duration:.2f}s"
+                f"duration={KEY_FORCE_DURATION:.2f}s"
             )
-        update_force_commands(elapsed_s)
+
+        commands[:3] = slew(
+            commands[:3],
+            base_command_target,
+            np.array([BASE_CMD_SLEW_LIN, BASE_CMD_SLEW_LIN, BASE_CMD_SLEW_YAW], dtype=np.float32),
+            control_dt,
+        )
+        commands[3:6] = slew(
+            commands[3:6],
+            ee_command_target,
+            np.array([EE_SLEW_RADIUS, EE_SLEW_ANGLE, EE_SLEW_ANGLE], dtype=np.float32),
+            control_dt,
+        )
+        current_force = force_pulse_controller.current(elapsed_s)
+        commands[9:15] = current_force
+
+    def append_obs(step_idx: int):
+        elapsed_s = step_idx * control_dt
+        update_keyboard_commands(elapsed_s)
         obs = build_single_obs(
             model,
             data,
@@ -1425,31 +889,15 @@ def run(args):
             commands_scale,
         )
         obs_history.append(obs)
-        return obs
 
     def step_physics(actions: np.ndarray):
         nonlocal last_actions, gait_phase
         torques = np.zeros(NUM_CONTROLLED, dtype=np.float32)
         for _ in range(substeps):
-            if args.control_mode == "mjcf-position":
-                apply_mjcf_position_targets(model, data, actuator_ids, default_dof_pos, actions, cfg)
-            else:
-                torques = apply_pd(
-                    data,
-                    qpos_addr,
-                    dof_addr,
-                    p_gains,
-                    d_gains,
-                    default_dof_pos,
-                    torque_limits,
-                    actions,
-                    cfg,
-                )
-            if args.apply_command_forces:
-                apply_command_forces(model, data, commands, base_body_id, ee_body_id, ee_site_id)
+            apply_mjcf_position_targets(model, data, actuator_ids, default_dof_pos, actions, cfg)
+            apply_command_forces(model, data, commands, base_body_id, ee_body_id, ee_site_id)
             mujoco.mj_step(model, data)
-            if args.control_mode == "mjcf-position":
-                torques = data.actuator_force[actuator_ids].astype(np.float32)
+            torques = data.actuator_force[actuator_ids].astype(np.float32)
         last_actions = actions.copy()
         if walking_command(commands, cfg):
             gait_phase = (gait_phase + control_dt / cfg.rewards.cycle_time) % 1.0
@@ -1458,27 +906,18 @@ def run(args):
         return torques
 
     def policy_step(step_idx: int):
-        nonlocal filtered_actions
         append_obs(step_idx)
         obs_np = np.stack(obs_history, axis=0).reshape(1, -1)
         if obs_np.shape[1] != cfg.env.num_observations:
             raise RuntimeError(f"Expected stacked obs dim {cfg.env.num_observations}, got {obs_np.shape[1]}")
 
-        if args.zero_actions:
-            actions = np.zeros(cfg.env.num_actions, dtype=np.float32)
-        else:
-            obs_tensor = torch.from_numpy(obs_np).to(device)
-            with torch.no_grad():
-                policy_info = {}
-                actions_tensor = policy.act_student(obs_tensor, policy_info=policy_info)
-            actions = actions_tensor.detach().cpu().numpy().reshape(-1).astype(np.float32)
-
+        obs_tensor = torch.from_numpy(obs_np).to(device)
+        with torch.no_grad():
+            policy_info = {}
+            actions_tensor = policy.act_student(obs_tensor, policy_info=policy_info)
+        actions = actions_tensor.detach().cpu().numpy().reshape(-1).astype(np.float32)
         actions = np.clip(actions, -cfg.normalization.clip_actions, cfg.normalization.clip_actions)
-        if args.action_clip is not None:
-            actions = np.clip(actions, -args.action_clip, args.action_clip)
-        alpha = float(np.clip(args.action_filter, 0.0, 1.0))
-        filtered_actions = alpha * actions + (1.0 - alpha) * filtered_actions
-        return step_physics(filtered_actions.astype(np.float32))
+        return step_physics(actions)
 
     min_base_z = float("inf")
     max_abs_roll = 0.0
@@ -1489,15 +928,15 @@ def run(args):
     final_step = 0
 
     try:
-        for warmup_step in range(max(0, args.warmup_zero_steps)):
+        for warmup_step in range(WARMUP_ZERO_STEPS):
             append_obs(warmup_step)
             step_physics(np.zeros(cfg.env.num_actions, dtype=np.float32))
 
-        if args.history_init == "repeat":
-            first = append_obs(max(0, args.warmup_zero_steps))
-            obs_history.clear()
-            for _ in range(cfg.env.frame_stack):
-                obs_history.append(first.copy())
+        append_obs(WARMUP_ZERO_STEPS)
+        first_obs = obs_history[-1].copy()
+        obs_history.clear()
+        for _ in range(cfg.env.frame_stack):
+            obs_history.append(first_obs.copy())
 
         for step in range(args.steps):
             final_step = step
@@ -1523,35 +962,16 @@ def run(args):
                     f"rpy=({base_rpy[0]:+.3f},{base_rpy[1]:+.3f},{base_rpy[2]:+.3f}) "
                     f"v=({base_lin_vel[0]:+.3f},{base_lin_vel[1]:+.3f},{base_lin_vel[2]:+.3f}) "
                     f"w=({base_ang_vel[0]:+.3f},{base_ang_vel[1]:+.3f},{base_ang_vel[2]:+.3f}) "
+                    f"cmd=({commands[0]:+.2f},{commands[1]:+.2f},{commands[2]:+.2f}) "
+                    f"ee={np.round(commands[3:6], 3).tolist()} "
                     f"action_max={np.max(np.abs(last_actions)):.3f} torque_max={np.max(np.abs(torques)):.2f}"
                 )
-                if np.any(force_command_target) or args.force_command_keys or np.any(commands[9:15]):
+                if np.any(commands[9:15]):
                     print(
                         "  force "
-                        f"scale={current_force_state['schedule_scale']:.3f} "
-                        f"key_ee={np.round(current_force_state['keyboard'][:3], 3).tolist()} "
-                        f"key_base={np.round(current_force_state['keyboard'][3:], 3).tolist()} "
                         f"ee={np.round(commands[9:12], 3).tolist()} "
-                        f"base={np.round(commands[12:15], 3).tolist()} "
-                        f"applied={args.apply_command_forces}"
+                        f"base={np.round(commands[12:15], 3).tolist()}"
                     )
-                if args.ee_command_keys:
-                    print(
-                        "  ee_command "
-                        f"current={np.round(commands[3:6], 3).tolist()} "
-                        f"target={np.round(ee_command_target, 3).tolist()}"
-                    )
-                if args.debug:
-                    print(
-                        "  state "
-                        f"feet={np.round(foot_bottoms(model, data), 4).tolist()} "
-                        f"com={np.round(model_com(model, data), 4).tolist()} "
-                        f"support_margin_xy={support_margin_xy(model, data):+.4f}"
-                    )
-                if args.debug_contacts:
-                    print(f"  contacts n={data.ncon} {contact_summary(model, data)}")
-                if args.debug_torques:
-                    print("  torques " + " ".join(f"{name}={torque:+.2f}" for name, torque in zip(joint_names, torques)))
 
             if viewer_ctx is not None:
                 viewer_ctx.sync()
