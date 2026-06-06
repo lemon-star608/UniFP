@@ -249,6 +249,10 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
                    'joint1': 0., 'joint2': 0., 'joint3': 0.,
                    'joint4': 0., 'joint5': 0., 'joint6': 0.}     # [N*m*s/rad]
         action_scale = 0.25
+        # joint4/joint6 only change wrist orientation for the current position /
+        # force task, so keep them at the default home pose instead of letting
+        # the policy exploit these null-space DOFs.
+        locked_action_dof_names = ["joint4", "joint6"]
         decimation = 4
 
     class arm:
@@ -348,6 +352,7 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
             collision = -5.
             action_rate = -0.02
             action_rate_arm = -0.045
+            locked_action = -0.2
             dof_pos_limits = -10.0
             torque_limits = -0.005
             hip_pos = -0.5

@@ -105,7 +105,9 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         """
 
         clip_actions = self.cfg.normalization.clip_actions
-        self.actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
+        self.raw_actions = torch.clip(actions, -clip_actions, clip_actions).to(self.device)
+        self.actions = self.raw_actions.clone()
+        self._apply_locked_actions(self.actions)
 
         if not self.headless:
             self.render()
@@ -228,6 +230,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         # reset buffers
         self.last_torques[env_ids] = 0.
         self.last_last_actions[env_ids] = 0.
+        self.raw_actions[env_ids] = 0.
         self.actions[env_ids] = 0.
         self.last_actions[env_ids] = 0.
         self.last_rigid_state[env_ids] = 0.
@@ -975,6 +978,21 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         )
         return getattr(self, "global_steps", 0) >= force_start_global_step
 
+    def _apply_locked_actions(self, actions):
+        if getattr(self, "locked_action_indices", None) is None:
+            return
+        if self.locked_action_indices.numel() == 0:
+            return
+        actions[:, self.locked_action_indices] = 0.0
+
+    def _reset_locked_action_dofs(self, env_ids):
+        if getattr(self, "locked_action_indices", None) is None:
+            return
+        if self.locked_action_indices.numel() == 0 or len(env_ids) == 0:
+            return
+        self.dof_pos[env_ids[:, None], self.locked_action_indices] = self.default_dof_pos[:, self.locked_action_indices]
+        self.dof_vel[env_ids[:, None], self.locked_action_indices] = 0.0
+
     def _step_contact_targets(self):
         cycle_time = self.cfg.rewards.cycle_time
         standing_mask = ~self.get_walking_cmd_mask()
@@ -1136,6 +1154,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         self.dof_pos[env_ids] = self.default_dof_pos
         self.dof_pos[env_ids, :12] = self.default_dof_pos[:, :12]* torch_rand_float(0.5, 1.5, (len(env_ids), 12), device=self.device)
         self.dof_pos[env_ids, 12:18] += torch_rand_float(-0.5, 0.5, (len(env_ids), self.num_actions-12), device=self.device)  # arm slice widened
+        self._reset_locked_action_dofs(env_ids)
         self.dof_vel[env_ids] = 0.
 
         env_ids_int32 = env_ids.to(dtype=torch.int32)
@@ -1581,6 +1600,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         self.torques = torch.zeros(self.num_envs, self.num_dofs, dtype=torch.float, device=self.device, requires_grad=False)
         self.p_gains = torch.zeros(self.num_torques, dtype=torch.float, device=self.device, requires_grad=False)
         self.d_gains = torch.zeros(self.num_torques, dtype=torch.float, device=self.device, requires_grad=False)
+        self.raw_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.last_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.last_last_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
@@ -1644,6 +1664,16 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
                     print(f"PD gain of joint {name} were not defined, setting them to zero")
         self.default_dof_pos = self.default_dof_pos.unsqueeze(0)
         self.default_dof_pos_wo_gripper = self.default_dof_pos[:, :18]  # gripper FIXED -> full 18
+        locked_action_dof_names = getattr(self.cfg.control, "locked_action_dof_names", [])
+        locked_action_indices = []
+        for name in locked_action_dof_names:
+            if name not in self.dof_wo_gripper_names:
+                raise RuntimeError(f"Locked action DOF '{name}' is not in controlled DOFs: {self.dof_wo_gripper_names}")
+            locked_action_indices.append(self.dof_wo_gripper_names.index(name))
+        self.locked_action_indices = torch.tensor(locked_action_indices, dtype=torch.long, device=self.device)
+        if self.locked_action_indices.numel() > 0:
+            locked_names = [self.dof_wo_gripper_names[i] for i in self.locked_action_indices.tolist()]
+            print(f"Locked action DOFs at default pose: {locked_names}")
         
         # gait
         self.gait_indices = torch.zeros(self.num_envs, dtype=torch.float, device=self.device,
@@ -2127,6 +2157,11 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
     def _reward_action_rate_arm(self):
         # Penalize changes in actions
         return torch.sum(torch.square(self.last_actions - self.actions)[:, 12:18], dim=1)
+
+    def _reward_locked_action(self):
+        if self.locked_action_indices.numel() == 0:
+            return torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
+        return torch.sum(torch.square(self.raw_actions[:, self.locked_action_indices]), dim=1)
     
     def _reward_collision(self):
         # Penalize collisions on selected bodies
