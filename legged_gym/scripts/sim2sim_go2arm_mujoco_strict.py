@@ -363,7 +363,7 @@ def print_keyboard_help(base_force: float, ee_force: float):
         f"(step radius={EE_RADIUS_STEP:.2f}, angle={EE_ANGLE_STEP:.2f})"
     )
     print(
-        "force keys: ArrowUp/Down base Fx, ArrowLeft/Right base Fy, F EE Fx, V EE Fz- "
+        "external force keys: ArrowUp/Down base Fx, ArrowLeft/Right base Fy, F EE Fx, V EE Fz- "
         f"(base={base_force:.1f}N, ee={ee_force:.1f}N, duration={KEY_FORCE_DURATION:.2f}s)"
     )
     print("  h: print this help")
@@ -651,11 +651,11 @@ def ee_force_target(model) -> tuple[int, int, str]:
     raise KeyError("Could not resolve EE force target.")
 
 
-def apply_command_forces(model, data, commands: np.ndarray, base_body_id: int, ee_body_id: int, ee_site_id: int):
+def apply_external_forces(model, data, force_command: np.ndarray, base_body_id: int, ee_body_id: int, ee_site_id: int):
     zero_torque = np.zeros(3, dtype=np.float64)
     base_quat = data.xquat[base_body_id]
-    ee_force = rotate_yaw_frame_to_world(commands[9:12].astype(np.float64), base_quat)
-    base_force = rotate_yaw_frame_to_world(commands[12:15].astype(np.float64), base_quat)
+    ee_force = rotate_yaw_frame_to_world(force_command[:3].astype(np.float64), base_quat)
+    base_force = rotate_yaw_frame_to_world(force_command[3:].astype(np.float64), base_quat)
     if np.any(ee_force):
         point = data.site_xpos[ee_site_id].copy() if ee_site_id >= 0 else data.xipos[ee_body_id].copy()
         mujoco.mj_applyFT(model, data, ee_force, zero_torque, point, ee_body_id, data.qfrc_applied)
@@ -762,7 +762,7 @@ def print_startup(
         f"control=mjcf-position, actuators=xml, passive=kept, self_collisions=xml, "
         f"floor=enabled, contact_margin={cfg.sim.physx.contact_offset}"
     )
-    print(f"keyboard: base_force={base_force:.1f}N, ee_force={ee_force:.1f}N, force_duration={KEY_FORCE_DURATION:.2f}s")
+    print(f"keyboard_external_force: base={base_force:.1f}N, ee={ee_force:.1f}N, duration={KEY_FORCE_DURATION:.2f}s")
     print(
         "reset: "
         f"base_z={reset_info['base_z']:.4f}, "
@@ -808,8 +808,8 @@ def run(args):
 
     base_command_target = clamp_base_command(commands[:3].copy(), cfg)
     ee_command_target = clamp_ee_command(commands[3:6].copy(), cfg)
-    base_force_magnitude = abs(float(cfg.commands.max_push_force_xyz_base_cmd[1]))
-    ee_force_magnitude = abs(float(cfg.commands.max_push_force_xyz_gripper_cmd[1]))
+    base_force_magnitude = abs(float(cfg.commands.max_push_force_xyz_base_ext[1]))
+    ee_force_magnitude = abs(float(cfg.commands.max_push_force_xyz_gripper_ext[1]))
     force_pulse_controller = ForcePulseController(KEY_FORCE_DURATION)
     current_force = np.zeros(6, dtype=np.float32)
 
@@ -928,7 +928,7 @@ def run(args):
             control_dt,
         )
         current_force = force_pulse_controller.current(elapsed_s)
-        commands[9:15] = current_force
+        commands[9:15] = 0.0
 
     def append_obs(step_idx: int):
         elapsed_s = step_idx * control_dt
@@ -953,7 +953,8 @@ def run(args):
         torques = np.zeros(NUM_CONTROLLED, dtype=np.float32)
         for _ in range(substeps):
             apply_mjcf_position_targets(model, data, actuator_ids, default_dof_pos, actions, cfg)
-            apply_command_forces(model, data, commands, base_body_id, ee_body_id, ee_site_id)
+            if np.any(current_force):
+                apply_external_forces(model, data, current_force, base_body_id, ee_body_id, ee_site_id)
             mujoco.mj_step(model, data)
             torques = data.actuator_force[actuator_ids].astype(np.float32)
         last_actions = actions.copy()
@@ -1024,11 +1025,11 @@ def run(args):
                     f"ee={np.round(commands[3:6], 3).tolist()} "
                     f"action_max={np.max(np.abs(last_actions)):.3f} torque_max={np.max(np.abs(torques)):.2f}"
                 )
-                if np.any(commands[9:15]):
+                if np.any(current_force):
                     print(
-                        "  force "
-                        f"ee={np.round(commands[9:12], 3).tolist()} "
-                        f"base={np.round(commands[12:15], 3).tolist()}"
+                        "  external_force "
+                        f"ee={np.round(current_force[:3], 3).tolist()} "
+                        f"base={np.round(current_force[3:], 3).tolist()}"
                     )
 
             if viewer_ctx is not None:
