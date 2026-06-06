@@ -207,9 +207,13 @@ def command_scale(cfg) -> np.ndarray:
     )
 
 
+def ee_home_command(cfg) -> np.ndarray:
+    return np.array(cfg.goal_ee.ranges.init_pos_start, dtype=np.float32)
+
+
 def make_commands(cfg) -> np.ndarray:
     commands = np.zeros(cfg.commands.num_commands, dtype=np.float32)
-    commands[3:6] = np.array(cfg.goal_ee.ranges.init_pos_start, dtype=np.float32)
+    commands[3:6] = ee_home_command(cfg)
     return commands
 
 
@@ -303,8 +307,8 @@ def ee_command_event_from_key(key: int, cfg) -> tuple[str, str, np.ndarray] | No
         ord("L"): ("yaw-", [0.0, 0.0, -EE_ANGLE_STEP]),
     }
     set_map = {
-        ord("m"): ("home", cfg.goal_ee.ranges.init_pos_start),
-        ord("M"): ("home", cfg.goal_ee.ranges.init_pos_start),
+        ord("m"): ("home", ee_home_command(cfg)),
+        ord("M"): ("home", ee_home_command(cfg)),
     }
     if key in delta_map:
         name, command = delta_map[key]
