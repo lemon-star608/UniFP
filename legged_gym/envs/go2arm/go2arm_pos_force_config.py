@@ -69,13 +69,13 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
             'RR_thigh_joint': 0.8,
             'RR_calf_joint': -1.5,
 
-            # AirBot Play 6-DOF arm folded home pose.
+            # AirBot Play 6-DOF arm home pose.
             'joint1': 0.0,    # [-3.14, 2.09]
-            'joint2': -1.0,   # [-2.96, 0.17]
-            'joint3': 1.5,    # [-0.087, 3.14]
-            'joint4': 0.0,    # [-2.96, 2.96]
+            'joint2': -0.5,   # [-2.96, 0.17]
+            'joint3': 0.5,    # [-0.087, 3.14]
+            'joint4': 1.6,    # [-2.96, 2.96]
             'joint5': 0.0,    # [-1.74, 1.74]
-            'joint6': 0.0,    # [-3.14, 3.14]
+            'joint6': -1.6,   # [-3.14, 3.14]
         }
         rand_yaw_range = np.pi/2
         origin_perturb_range = 0.5
@@ -245,11 +245,14 @@ class Go2ArmPosForceRoughCfg( LeggedRobotCfg ):
                    'joint1': 3.5, 'joint2': 3.8, 'joint3': 2.5,
                    'joint4': 1.5, 'joint5': 1.5, 'joint6': 1.5}     # [N*m*s/rad]
         action_scale = 0.25
+        action_scale_overrides = {'joint1': 0.12, 'joint2': 0.12, 'joint3': 0.12,
+                                  'joint4': 0.12, 'joint5': 0.12, 'joint6': 0.12}
         locked_action_dof_names = []
         decimation = 4
 
     class arm:
         init_target_ee_base = [0.2, 0.0, 0.2]
+        init_dof_pos_range = 0.3
         grasp_offset = 0.08
 
     class asset( LeggedRobotCfg.asset ):

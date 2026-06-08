@@ -621,8 +621,18 @@ def walking_command(commands: np.ndarray, cfg) -> bool:
     )
 
 
-def action_to_position_targets(default_dof_pos: np.ndarray, actions: np.ndarray, cfg) -> np.ndarray:
-    return default_dof_pos + actions * cfg.control.action_scale
+def make_action_scales(joint_names: list[str], cfg) -> np.ndarray:
+    scales = np.full(len(joint_names), float(cfg.control.action_scale), dtype=np.float32)
+    for i, joint_name in enumerate(joint_names):
+        for key, scale in getattr(cfg.control, "action_scale_overrides", {}).items():
+            if key in joint_name:
+                scales[i] = float(scale)
+                break
+    return scales
+
+
+def action_to_position_targets(default_dof_pos: np.ndarray, actions: np.ndarray, action_scales: np.ndarray) -> np.ndarray:
+    return default_dof_pos + actions * action_scales
 
 
 def apply_mjcf_position_targets(
@@ -630,10 +640,11 @@ def apply_mjcf_position_targets(
     data,
     actuator_ids: np.ndarray,
     default_dof_pos: np.ndarray,
+    action_scales: np.ndarray,
     actions: np.ndarray,
     cfg,
 ) -> np.ndarray:
-    targets = action_to_position_targets(default_dof_pos, actions, cfg)
+    targets = action_to_position_targets(default_dof_pos, actions, action_scales)
     for target, actuator_id in zip(targets, actuator_ids):
         actuator_id = int(actuator_id)
         if model.actuator_ctrllimited[actuator_id]:
@@ -743,6 +754,7 @@ def print_startup(
     model,
     joint_names,
     actuator_limits,
+    action_scales,
     reset_info,
     base_name: str,
     ee_target_name: str,
@@ -757,6 +769,7 @@ def print_startup(
     print(f"ee_force_target: {ee_target_name}")
     print(f"joints({len(joint_names)}): {joint_names}")
     print(f"actuator_force_limits: {actuator_limits.tolist()}")
+    print(f"action_scales: {action_scales.tolist()}")
     print(
         f"timing: cfg_sim_dt={cfg.sim.dt}, physics_dt={model.opt.timestep}, "
         f"control_dt={control_dt}, substeps={int(round(control_dt / model.opt.timestep))}"
@@ -798,6 +811,7 @@ def run(args):
     dof_addr = np.array([model.jnt_dofadr[jid] for jid in joint_ids], dtype=np.int32)
     actuator_ids = actuator_ids_for_joints(model, joint_ids, joint_names)
     default_dof_pos = make_default_dof_pos(joint_names, cfg)
+    action_scales = make_action_scales(joint_names, cfg)
     actuator_limits = actuator_force_limits(model, actuator_ids)
 
     data = mujoco.MjData(model)
@@ -844,6 +858,7 @@ def run(args):
         model,
         joint_names,
         actuator_limits,
+        action_scales,
         reset_info,
         base_name,
         ee_target_name,
@@ -956,7 +971,7 @@ def run(args):
         nonlocal last_actions, gait_phase
         torques = np.zeros(NUM_CONTROLLED, dtype=np.float32)
         for _ in range(substeps):
-            apply_mjcf_position_targets(model, data, actuator_ids, default_dof_pos, actions, cfg)
+            apply_mjcf_position_targets(model, data, actuator_ids, default_dof_pos, action_scales, actions, cfg)
             if np.any(current_force):
                 apply_external_forces(model, data, current_force, base_body_id, ee_body_id, ee_site_id)
             mujoco.mj_step(model, data)

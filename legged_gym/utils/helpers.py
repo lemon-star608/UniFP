@@ -108,6 +108,8 @@ def update_cfg_from_args(env_cfg, cfg_train, args):
             env_cfg.asset.self_collisions = -1
             env_cfg.asset.enable_selective_self_collisions = True
             env_cfg.asset.selective_self_collisions = True
+        if getattr(args, "force_start_step", None) is not None:
+            env_cfg.commands.force_start_step = args.force_start_step
     if cfg_train is not None:
         if args.seed is not None:
             cfg_train.seed = args.seed
@@ -143,6 +145,7 @@ def get_args():
         {"name": "--seed", "type": int, "help": "Random seed. Overrides config file if provided."},
         {"name": "--flat_terrain", "action": "store_true", "default": False,  "help": "Flat the terrain"},
         {"name": "--max_iterations", "type": int, "help": "Maximum number of training iterations. Overrides config file if provided."},
+        {"name": "--force_start_step", "type": int, "help": "Iteration at which gripper/base force perturbations start."},
         {"name": "--observe_gait_commands", "action": "store_true", "help": "if observe gait commands, ref to <walk these ways>"},
         {
             "name": "--enable_passive_dynamics",

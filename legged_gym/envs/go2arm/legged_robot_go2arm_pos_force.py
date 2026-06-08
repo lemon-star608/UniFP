@@ -1044,7 +1044,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         # FIXED (num_gripper_joints=0), so there are no wrist-hold/gripper hold
         # branches; `*_wo_gripper` tensors are the full 18-DOF set (see
         # _init_buffers). All actuated joints are driven by the same PD law.
-        actions_scaled = actions * self.motor_strength * self.cfg.control.action_scale
+        actions_scaled = actions * self.motor_strength * self.action_scales
 
         torques = self.p_gains * (actions_scaled + self.default_dof_pos_wo_gripper - self.dof_pos_wo_gripper) - self.d_gains * self.dof_vel_wo_gripper
 
@@ -1146,7 +1146,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
     def _reset_dofs(self, env_ids):
         """ Resets DOF position and velocities of selected environmments
         Leg positions are randomly selected within 0.5:1.5 x default
-        positions. Arm positions are offset by a uniform +/-0.5 rad delta.
+        positions. Arm positions are offset by a configurable uniform delta.
         Velocities are set to zero.
 
         Args:
@@ -1154,7 +1154,8 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         """
         self.dof_pos[env_ids] = self.default_dof_pos
         self.dof_pos[env_ids, :12] = self.default_dof_pos[:, :12]* torch_rand_float(0.5, 1.5, (len(env_ids), 12), device=self.device)
-        self.dof_pos[env_ids, 12:18] += torch_rand_float(-0.5, 0.5, (len(env_ids), self.num_actions-12), device=self.device)
+        arm_init_range = float(getattr(self.cfg.arm, "init_dof_pos_range", 0.5))
+        self.dof_pos[env_ids, 12:18] += torch_rand_float(-arm_init_range, arm_init_range, (len(env_ids), self.num_actions-12), device=self.device)
         self._reset_locked_action_dofs(env_ids)
         self.dof_vel[env_ids] = 0.
 
@@ -1601,6 +1602,7 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
         self.torques = torch.zeros(self.num_envs, self.num_dofs, dtype=torch.float, device=self.device, requires_grad=False)
         self.p_gains = torch.zeros(self.num_torques, dtype=torch.float, device=self.device, requires_grad=False)
         self.d_gains = torch.zeros(self.num_torques, dtype=torch.float, device=self.device, requires_grad=False)
+        self.action_scales = torch.ones(self.num_torques, dtype=torch.float, device=self.device, requires_grad=False) * float(self.cfg.control.action_scale)
         self.raw_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
         self.last_actions = torch.zeros(self.num_envs, self.num_actions, dtype=torch.float, device=self.device, requires_grad=False)
@@ -1663,6 +1665,12 @@ class LeggedRobot_go2arm_pos_force(BaseTask):
                 self.d_gains[i] = 0.
                 if self.cfg.control.control_type in ["P", "V"]:
                     print(f"PD gain of joint {name} were not defined, setting them to zero")
+        for i in range(self.num_torques):
+            name = self.dof_names[i]
+            for dof_name, scale in getattr(self.cfg.control, "action_scale_overrides", {}).items():
+                if dof_name in name:
+                    self.action_scales[i] = float(scale)
+                    break
         self.default_dof_pos = self.default_dof_pos.unsqueeze(0)
         self.default_dof_pos_wo_gripper = self.default_dof_pos[:, :18]  # gripper FIXED -> full 18
         locked_action_dof_names = getattr(self.cfg.control, "locked_action_dof_names", [])

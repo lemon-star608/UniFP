@@ -80,6 +80,9 @@ This project implements a reinforcement learning-based whole body control framew
 
 ## Usage
 
+For Go2 + AirBot-Play MuJoCo sim2sim and sim2real deployment notes, see
+[`docs/go2arm_sim2sim_real.md`](docs/go2arm_sim2sim_real.md).
+
 ### Policy Training
 
 #### B2Z1 Position-Force Control Training
@@ -136,4 +139,3 @@ go2arm_pos_forc
   - Task registration management
   - Environment creation
   - Trainer creation
-
